@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   BALL_RADIUS,
+  BOT_PROFILES,
   NET_HALF_WIDTH,
   NET_TOP_Y,
   PADDLE_MOVE_SPEED,
@@ -19,6 +20,7 @@ import {
   stepPhysics,
   triggerPaddleSwing,
   updateBotPaddle3D,
+  type BotDifficulty,
   type GameState,
   type PlayPhase,
   type PlayerSide,
@@ -44,6 +46,7 @@ export interface HudSnapshot {
 
 interface TableTennis3DProps {
   mode: "online" | "bot";
+  botDifficulty: BotDifficulty;
   player: PlayerSide;
   firstServer: PlayerSide;
   leftName: string;
@@ -180,6 +183,7 @@ const createFallbackRacket = (color: number): THREE.Group => {
 
 export const TableTennis3D = ({
   mode,
+  botDifficulty,
   player,
   firstServer,
   leftName,
@@ -212,6 +216,7 @@ export const TableTennis3D = ({
 
   const activeRef = useRef(active);
   const modeRef = useRef(mode);
+  const botDifficultyRef = useRef(botDifficulty);
   const playerRef = useRef(player);
   const cameraPresetRef = useRef(cameraPreset);
   const sendMessageRef = useRef(sendMessage);
@@ -220,6 +225,7 @@ export const TableTennis3D = ({
   useEffect(() => {
     activeRef.current = active;
     modeRef.current = mode;
+    botDifficultyRef.current = botDifficulty;
     playerRef.current = player;
     cameraPresetRef.current = cameraPreset;
     sendMessageRef.current = sendMessage;
@@ -716,7 +722,9 @@ export const TableTennis3D = ({
         let nextRightZ = opponentPaddleRef.current.z;
 
         if (modeRef.current === "bot") {
-          const botPos = updateBotPaddle3D(currentState, "right", dt);
+          const difficulty = botDifficultyRef.current;
+          const profile = BOT_PROFILES[difficulty];
+          const botPos = updateBotPaddle3D(currentState, "right", dt, difficulty);
           nextRightX = botPos.x;
           nextRightZ = botPos.z;
           if (botPos.swingKind) {
@@ -733,15 +741,16 @@ export const TableTennis3D = ({
             currentState.serveBotTimer <= 0
           ) {
             const botServeKind: SwingKind =
-              currentState.rightSuper >= SUPER_MAX && Math.random() < 0.45
+              currentState.rightSuper >= SUPER_MAX &&
+              Math.random() < profile.superChance
                 ? "super"
-                : Math.random() < 0.65
+                : Math.random() < profile.powerChance
                   ? "power"
                   : "soft";
             const botServe = launchServe(
               currentState,
               "right",
-              Math.sin(now * 0.003) * 0.5,
+              Math.sin(now * 0.003) * (0.25 + profile.aimCounterOffset * 0.5),
               botServeKind
             );
             currentState = botServe.state;
@@ -762,7 +771,8 @@ export const TableTennis3D = ({
           },
           dt,
           leftVZ,
-          rightVZ
+          rightVZ,
+          modeRef.current === "bot" ? botDifficultyRef.current : undefined
         );
         currentState = stepped.state;
         localStateRef.current = currentState;

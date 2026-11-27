@@ -20,9 +20,11 @@ import {
   type HudSnapshot,
 } from "../components/TableTennis3D";
 import {
+  BOT_PROFILES,
   PADDLE_X_OFFSET,
   SUPER_MAX,
   WINNING_SCORE,
+  type BotDifficulty,
   type GameState,
   type PlayerSide,
   type SoundEvent,
@@ -56,6 +58,7 @@ export const GamePage = () => {
 
   const [playerName, setPlayerName] = useState(defaultName);
   const [opponentName, setOpponentName] = useState("Raqib");
+  const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>("medium");
 
   const [tossPhase, setTossPhase] = useState<TossPhase>("idle");
   const [firstServer, setFirstServer] = useState<PlayerSide>("left");
@@ -272,8 +275,8 @@ export const GamePage = () => {
     setRoomId(null);
     setMode("bot");
     setPlayer("left");
-    setOpponentName("Bot Pro");
-    setStatus("Ismingizni kiriting va Qur'a tashlash tugmasini bosing");
+    setOpponentName(`Bot (${BOT_PROFILES[botDifficulty].label})`);
+    setStatus("Ismingiz va Bot darajasini tanlang, so'ng Qur'a tashlang");
   };
 
   const leaveMatch = () => {
@@ -416,8 +419,14 @@ export const GamePage = () => {
   }
 
   const resolvedMyName = playerName.trim() || defaultName;
+  const resolvedBotName = `Bot (${BOT_PROFILES[botDifficulty].label})`;
   const leftName = player === "left" ? resolvedMyName : opponentName;
-  const rightName = player === "right" ? resolvedMyName : opponentName;
+  const rightName =
+    mode === "bot"
+      ? resolvedBotName
+      : player === "right"
+        ? resolvedMyName
+        : opponentName;
   const winnerName =
     hud.winner === "left"
       ? leftName
@@ -503,6 +512,45 @@ export const GamePage = () => {
                     onChange={(e) => handleNameChange(e.target.value)}
                   />
                 </div>
+
+                {mode === "bot" && (
+                  <div className="difficulty-section">
+                    <span className="difficulty-label">
+                      🤖 Bot qiyinchilik darajasi
+                    </span>
+                    <div
+                      className="difficulty-grid"
+                      role="group"
+                      aria-label="Bot darajasi"
+                    >
+                      {(
+                        [
+                          "very_easy",
+                          "easy",
+                          "medium",
+                          "hard",
+                          "expert",
+                        ] as BotDifficulty[]
+                      ).map((level) => (
+                        <button
+                          key={level}
+                          type="button"
+                          onClick={() => setBotDifficulty(level)}
+                          className={
+                            botDifficulty === level
+                              ? "btn-diff btn-diff-active"
+                              : "btn-diff"
+                          }
+                        >
+                          {BOT_PROFILES[level].label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="diff-desc">
+                      {BOT_PROFILES[botDifficulty].description}
+                    </p>
+                  </div>
+                )}
 
                 {mode === "bot" ? (
                   <button
@@ -643,6 +691,7 @@ export const GamePage = () => {
 
                 <TableTennis3D
                   mode={mode === "bot" ? "bot" : "online"}
+                  botDifficulty={botDifficulty}
                   player={player}
                   firstServer={firstServer}
                   leftName={leftName}

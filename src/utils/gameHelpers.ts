@@ -35,6 +35,77 @@ export const SUPER_MAX = 100;
 export type PlayerSide = "left" | "right";
 export type SwingKind = "power" | "soft" | "super";
 export type PlayPhase = "serve_ready" | "serve_flight" | "rally" | "point_over";
+export type BotDifficulty = "very_easy" | "easy" | "medium" | "hard" | "expert";
+
+export interface BotProfile {
+  label: string;
+  description: string;
+  moveSpeed: number;
+  reactionX: number;
+  aimNoise: number;
+  powerChance: number;
+  superChance: number;
+  aimCounterOffset: number;
+  serveDelay: number;
+}
+
+export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
+  very_easy: {
+    label: "Very Easy",
+    description: "Juda sekin harakatlanadi va faqat yumshoq qaytaradi",
+    moveSpeed: 1.05,
+    reactionX: 0.28,
+    aimNoise: 0.15,
+    powerChance: 0.05,
+    superChance: 0,
+    aimCounterOffset: 0,
+    serveDelay: 1.25,
+  },
+  easy: {
+    label: "Easy",
+    description: "Sekinroq reaksiya va kichik xatoliklar bilan o'ynaydi",
+    moveSpeed: 1.45,
+    reactionX: -0.05,
+    aimNoise: 0.085,
+    powerChance: 0.25,
+    superChance: 0.15,
+    aimCounterOffset: 0.15,
+    serveDelay: 1.05,
+  },
+  medium: {
+    label: "Medium",
+    description: "Muvozanatli tezlik va o'rtacha aniqlikda o'ynaydi",
+    moveSpeed: 1.95,
+    reactionX: -0.55,
+    aimNoise: 0.04,
+    powerChance: 0.55,
+    superChance: 0.45,
+    aimCounterOffset: 0.35,
+    serveDelay: 0.85,
+  },
+  hard: {
+    label: "Hard",
+    description: "Tezkor reaksiya, burchaklarga kuchli zarbalar beradi",
+    moveSpeed: 2.55,
+    reactionX: -1.45,
+    aimNoise: 0.015,
+    powerChance: 0.8,
+    superChance: 0.75,
+    aimCounterOffset: 0.65,
+    serveDelay: 0.65,
+  },
+  expert: {
+    label: "Expert",
+    description: "Pro daraja: to'pni oldindan bashorat qiladi va Super Udar ishlatadi",
+    moveSpeed: 3.25,
+    reactionX: -1.8,
+    aimNoise: 0.003,
+    powerChance: 0.9,
+    superChance: 1.0,
+    aimCounterOffset: 0.9,
+    serveDelay: 0.45,
+  },
+};
 export type SoundEvent =
   | "paddle_left_power"
   | "paddle_left_soft"
@@ -372,8 +443,10 @@ export const launchServe = (
 export const updateBotPaddle3D = (
   state: GameState,
   botSide: PlayerSide,
-  dt: number
+  dt: number,
+  difficulty: BotDifficulty = "medium"
 ): { x: number; z: number; swingKind: SwingKind | null } => {
+  const profile = BOT_PROFILES[difficulty];
   const curX = botSide === "left" ? state.leftPaddleX : state.rightPaddleX;
   const curZ = botSide === "left" ? state.leftPaddleZ : state.rightPaddleZ;
 
@@ -381,17 +454,30 @@ export const updateBotPaddle3D = (
     (botSide === "right" && state.ballVX > 0) ||
     (botSide === "left" && state.ballVX < 0);
 
-  const targetZ =
-    state.phase === "serve_ready" && state.currentServer === botSide
-      ? 0.25 * Math.sin(performance.now() * 0.002)
-      : comingToBot
-        ? clampPaddleZ(state.ballZ)
-        : 0;
+  const shouldTrack =
+    comingToBot &&
+    (botSide === "right"
+      ? state.ballX >= profile.reactionX
+      : state.ballX <= -profile.reactionX);
 
-  const dz = targetZ - curZ;
-  const maxStep = BOT_MOVE_SPEED * dt;
+  let desiredZ = 0;
+  if (state.phase === "serve_ready" && state.currentServer === botSide) {
+    desiredZ = 0.28 * Math.sin(Date.now() * 0.002);
+  } else if (shouldTrack) {
+    const timeToBot =
+      Math.abs(curX - state.ballX) / Math.max(0.8, Math.abs(state.ballVX));
+    const predictedZ =
+      difficulty === "hard" || difficulty === "expert"
+        ? state.ballZ + state.ballVZ * Math.min(0.45, timeToBot * 0.6)
+        : state.ballZ;
+    const wobble = Math.sin(Date.now() * 0.0035) * profile.aimNoise;
+    desiredZ = clampPaddleZ(predictedZ + wobble);
+  }
+
+  const dz = desiredZ - curZ;
+  const maxStep = profile.moveSpeed * dt;
   const nextZ =
-    Math.abs(dz) <= maxStep ? targetZ : curZ + Math.sign(dz) * maxStep;
+    Math.abs(dz) <= maxStep ? desiredZ : curZ + Math.sign(dz) * maxStep;
 
   let swingKind: SwingKind | null = null;
   const botTimer =
@@ -406,10 +492,10 @@ export const updateBotPaddle3D = (
     Math.abs(state.ballX - curX) <= PADDLE_HIT_REACH_X &&
     Math.abs(state.ballZ - nextZ) <= PADDLE_HIT_HALF_WIDTH
   ) {
-    if (botSuper >= SUPER_MAX && Math.random() < 0.45) {
+    if (botSuper >= SUPER_MAX && Math.random() < profile.superChance) {
       swingKind = "super";
     } else {
-      swingKind = Math.random() < 0.6 ? "power" : "soft";
+      swingKind = Math.random() < profile.powerChance ? "power" : "soft";
     }
   }
 
@@ -424,7 +510,8 @@ export const stepPhysics = (
   state: GameState,
   dtRaw: number,
   leftPaddleVZ = 0,
-  rightPaddleVZ = 0
+  rightPaddleVZ = 0,
+  botRightDifficulty?: BotDifficulty
 ): StepResult => {
   const dt = Math.min(0.033, Math.max(0.001, dtRaw));
   const events: SoundEvent[] = [];
@@ -767,6 +854,17 @@ export const stepPhysics = (
       targetX = dir * (1.06 + Math.min(0.24, Math.abs(offsetZ) * 0.12));
       aimZ = ballZ + offsetZ * 0.56 + pVZ * 0.12;
       clearance = 0.022;
+    }
+
+    // Bot darajasiga qarab o'ng tomon burchaklarga aqlli yo'naltirish
+    if (side === "right" && botRightDifficulty) {
+      const botProfile = BOT_PROFILES[botRightDifficulty];
+      if (botProfile.aimCounterOffset > 0) {
+        const awayZ = state.leftPaddleZ >= 0 ? -0.56 : 0.56;
+        aimZ =
+          aimZ * (1 - botProfile.aimCounterOffset) +
+          awayZ * botProfile.aimCounterOffset;
+      }
     }
 
     const shot = computeBallisticShot(

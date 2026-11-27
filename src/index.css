@@ -367,7 +367,7 @@ code {
   height: 100%;
   display: block;
   touch-action: none;
-  cursor: crosshair;
+  cursor: default;
 }
 
 .game-canvas-3d canvas {
@@ -646,6 +646,57 @@ code {
   font-size: 12px;
   font-weight: 700;
   color: #eab308;
+}
+
+/* ===== Bot Difficulty Selector ===== */
+.difficulty-section {
+  margin: 0 auto 20px;
+  max-width: 560px;
+}
+
+.difficulty-label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-h);
+  margin-bottom: 10px;
+}
+
+.difficulty-grid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.btn-diff {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-h);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, transform 0.12s;
+}
+
+.btn-diff:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  transform: translateY(-1px);
+}
+
+.btn-diff-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.diff-desc {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--text);
 }
 
 .game-info {
