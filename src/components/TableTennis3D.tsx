@@ -7,6 +7,7 @@ import {
   NET_TOP_Y,
   PADDLE_MOVE_SPEED,
   PADDLE_X_OFFSET,
+  SUPER_MAX,
   TABLE_HALF_LENGTH,
   TABLE_HALF_WIDTH,
   TABLE_SURFACE_Y,
@@ -16,12 +17,13 @@ import {
   isDeuce,
   launchServe,
   stepPhysics,
+  triggerPaddleSwing,
   updateBotPaddle3D,
-  type CharacterGender,
   type GameState,
   type PlayPhase,
   type PlayerSide,
   type SoundEvent,
+  type SwingKind,
 } from "../utils/gameHelpers";
 import { soundEngine } from "../utils/soundEffects";
 import type { GameMessage } from "./WebRTCConnection";
@@ -31,6 +33,8 @@ export type CameraPreset = "firstPerson" | "player" | "broadcast" | "top";
 export interface HudSnapshot {
   leftScore: number;
   rightScore: number;
+  leftSuper: number;
+  rightSuper: number;
   currentServer: PlayerSide;
   phase: PlayPhase;
   deuce: boolean;
@@ -42,13 +46,14 @@ interface TableTennis3DProps {
   mode: "online" | "bot";
   player: PlayerSide;
   firstServer: PlayerSide;
-  leftCharacter: CharacterGender;
-  rightCharacter: CharacterGender;
+  leftName: string;
+  rightName: string;
   active: boolean;
   resetSignal: number;
   cameraPreset: CameraPreset;
   opponentPaddleRef: MutableRefObject<{ x: number; z: number }>;
-  pendingServeBiasRef: MutableRefObject<number | null>;
+  pendingServeRef: MutableRefObject<{ aimBias: number; kind: SwingKind } | null>;
+  pendingSwingRef: MutableRefObject<SwingKind | null>;
   remoteStateRef: MutableRefObject<{
     state: GameState;
     events: SoundEvent[];
@@ -58,7 +63,6 @@ interface TableTennis3DProps {
   onHudUpdate: (hud: HudSnapshot) => void;
 }
 
-// Modellar keshlanadi — qayta o'ynaganda yuklash vaqti va FPS tushishini oldini oladi
 const gltfLoader = new GLTFLoader();
 const modelCache = new Map<string, Promise<THREE.Object3D>>();
 
@@ -110,10 +114,10 @@ const createFallbackTable = (): THREE.Group => {
 
 const prepareTableModel = (source: THREE.Object3D): THREE.Group => {
   const clone = source.clone(true);
-  clone.rotation.y = Math.PI / 2; // Uzunlik X bo'ylab (2.745m), kenglik Z bo'ylab (1.525m)
+  clone.rotation.y = Math.PI / 2;
   clone.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
-      obj.castShadow = false; // Yuqori poligonli stol soyasini o'chirish -> 60 FPS
+      obj.castShadow = false;
       obj.receiveShadow = true;
       obj.matrixAutoUpdate = false;
       obj.updateMatrix();
@@ -140,13 +144,12 @@ const prepareRacketModel = (
   const center = new THREE.Vector3();
   box.getCenter(center);
 
-  // Haqiqiy raketka o'lchami: ~0.25m, markazini ushlagich + yuz oralig'iga keltiramiz
   clone.position.set(-center.x - 0.025, -center.y, -center.z);
 
   const alignGroup = new THREE.Group();
   alignGroup.add(clone);
   alignGroup.rotation.z = Math.PI / 2;
-  alignGroup.scale.setScalar(1.35);
+  alignGroup.scale.setScalar(1.42);
 
   const root = new THREE.Group();
   root.add(alignGroup);
@@ -156,41 +159,10 @@ const prepareRacketModel = (
   return root;
 };
 
-const prepareCharacterModel = (
-  source: THREE.Object3D,
-  gender: CharacterGender,
-  side: PlayerSide
-): THREE.Group => {
-  const clone = source.clone(true);
-  clone.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      obj.castShadow = false; // O'yinchi meshidan soya chiqarmaslik FPS ni yuqori ushlaydi
-      obj.receiveShadow = false;
-    }
-  });
-
-  const inner = new THREE.Group();
-  inner.add(clone);
-
-  if (gender === "female") {
-    // girl-tennis.glb: balandligi 1.82m, +Z tomonga qaraydi
-    inner.scale.setScalar(0.94);
-  } else {
-    // bola-tennis.glb: balandligi 30 birlik, +Z dan ~20 deg o'ngga qaraydi
-    inner.scale.setScalar(1.75 / 30);
-    inner.rotation.y = -0.35;
-  }
-
-  const root = new THREE.Group();
-  root.add(inner);
-  root.rotation.y = side === "left" ? Math.PI / 2 : -Math.PI / 2;
-  return root;
-};
-
 const createFallbackRacket = (color: number): THREE.Group => {
   const g = new THREE.Group();
   const blade = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.085, 0.085, 0.016, 18),
+    new THREE.CylinderGeometry(0.09, 0.09, 0.018, 18),
     new THREE.MeshStandardMaterial({ color, roughness: 0.4 })
   );
   blade.rotation.z = Math.PI / 2;
@@ -198,10 +170,10 @@ const createFallbackRacket = (color: number): THREE.Group => {
   g.add(blade);
 
   const handle = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.014, 0.018, 0.11, 12),
+    new THREE.CylinderGeometry(0.015, 0.019, 0.12, 12),
     new THREE.MeshStandardMaterial({ color: 0xc28e5c, roughness: 0.7 })
   );
-  handle.position.y = -0.12;
+  handle.position.y = -0.13;
   g.add(handle);
   return g;
 };
@@ -210,13 +182,14 @@ export const TableTennis3D = ({
   mode,
   player,
   firstServer,
-  leftCharacter,
-  rightCharacter,
+  leftName,
+  rightName,
   active,
   resetSignal,
   cameraPreset,
   opponentPaddleRef,
-  pendingServeBiasRef,
+  pendingServeRef,
+  pendingSwingRef,
   remoteStateRef,
   sendMessage,
   onHudUpdate,
@@ -229,6 +202,10 @@ export const TableTennis3D = ({
   });
   const localStateRef = useRef<GameState>(initialGameState(firstServer));
   const lastRemoteSeqRef = useRef(-1);
+  const localVisualSwingRef = useRef<{ timer: number; kind: SwingKind }>({
+    timer: 0,
+    kind: "power",
+  });
 
   const [assetsLoaded, setAssetsLoaded] = useState(0);
   const [fps, setFps] = useState(60);
@@ -261,6 +238,8 @@ export const TableTennis3D = ({
     onHudUpdateRef.current({
       leftScore: fresh.leftScore,
       rightScore: fresh.rightScore,
+      leftSuper: fresh.leftSuper,
+      rightSuper: fresh.rightSuper,
       currentServer: fresh.currentServer,
       phase: fresh.phase,
       deuce: isDeuce(fresh.leftScore, fresh.rightScore),
@@ -270,26 +249,6 @@ export const TableTennis3D = ({
   }, [resetSignal, firstServer, player, remoteStateRef]);
 
   useEffect(() => {
-    const triggerServe = () => {
-      soundEngine.unlock();
-      if (!activeRef.current) return;
-      const cur = localStateRef.current;
-      if (cur.phase !== "serve_ready" || cur.currentServer !== playerRef.current) {
-        return;
-      }
-
-      const aimBias = Math.max(-1, Math.min(1, myPaddleRef.current.z / 0.65));
-      if (modeRef.current === "online" && playerRef.current === "right") {
-        sendMessageRef.current({ type: "serve", aimBias });
-      } else {
-        const res = launchServe(cur, playerRef.current, aimBias);
-        localStateRef.current = res.state;
-        if (res.events.includes("paddle_left") || res.events.includes("paddle_right")) {
-          soundEngine.playPaddleHit(1);
-        }
-      }
-    };
-
     const handleKeyDown = (e: KeyboardEvent) => {
       soundEngine.unlock();
       if (
@@ -300,9 +259,6 @@ export const TableTennis3D = ({
         e.code === "Space"
       ) {
         e.preventDefault();
-      }
-      if (e.code === "Space") {
-        triggerServe();
       }
       keysRef.current[e.code] = true;
     };
@@ -328,7 +284,7 @@ export const TableTennis3D = ({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x09111f);
-    scene.fog = new THREE.FogExp2(0x09111f, 0.045);
+    scene.fog = new THREE.FogExp2(0x09111f, 0.042);
 
     const camera = new THREE.PerspectiveCamera(50, width / height, 0.08, 60);
     camera.position.set(0, 2.1, 3.3);
@@ -342,7 +298,7 @@ export const TableTennis3D = ({
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = 1.12;
     container.appendChild(renderer.domElement);
 
     // Yoritish
@@ -363,7 +319,7 @@ export const TableTennis3D = ({
     keyLight.shadow.camera.bottom = -2.2;
     scene.add(keyLight);
 
-    // Zal poli
+    // Pol
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(18, 18),
       new THREE.MeshStandardMaterial({
@@ -376,26 +332,38 @@ export const TableTennis3D = ({
     floor.receiveShadow = true;
     scene.add(floor);
 
-    // Stol guruhi (ping-pong-table.glb)
+    // Stol modeli (ping-pong-table.glb)
     const tableSlot = new THREE.Group();
     tableSlot.add(createFallbackTable());
     scene.add(tableSlot);
 
-    // To'p va soyasi + sakrash halqasi
+    // To'p va Super Udar aura effekti
+    const ballMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0x713f12,
+      emissiveIntensity: 0.28,
+      roughness: 0.25,
+    });
     const ballMesh = new THREE.Mesh(
       new THREE.SphereGeometry(BALL_RADIUS, 18, 18),
-      new THREE.MeshStandardMaterial({
-        color: 0xfacc15,
-        emissive: 0x713f12,
-        emissiveIntensity: 0.28,
-        roughness: 0.25,
-      })
+      ballMat
     );
     ballMesh.castShadow = true;
     scene.add(ballMesh);
 
+    const superHaloMat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0,
+    });
+    const superHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(BALL_RADIUS * 1.9, 14, 14),
+      superHaloMat
+    );
+    scene.add(superHalo);
+
     const ballShadow = new THREE.Mesh(
-      new THREE.CircleGeometry(BALL_RADIUS * 1.2, 16),
+      new THREE.CircleGeometry(BALL_RADIUS * 1.25, 16),
       new THREE.MeshBasicMaterial({
         color: 0x020617,
         transparent: true,
@@ -420,24 +388,44 @@ export const TableTennis3D = ({
     bounceRing.position.y = TABLE_SURFACE_Y + 0.003;
     scene.add(bounceRing);
 
-    // O'yinchilar va ularning qo'lidagi raketkalar
-    const leftCharSlot = new THREE.Group();
-    const rightCharSlot = new THREE.Group();
-    scene.add(leftCharSlot);
-    scene.add(rightCharSlot);
-
+    // Ikki o'yinchining animatsiyali 3D raketkalari
     const leftRacketAnchor = new THREE.Group();
     const rightRacketAnchor = new THREE.Group();
     const leftRacketSlot = new THREE.Group();
     const rightRacketSlot = new THREE.Group();
     leftRacketSlot.add(createFallbackRacket(0x38bdf8));
     rightRacketSlot.add(createFallbackRacket(0xf43f5e));
+
+    const leftRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.7,
+    });
+    const leftRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.085, 0.006, 8, 24),
+      leftRingMat
+    );
+    leftRing.rotation.y = Math.PI / 2;
+    leftRacketAnchor.add(leftRing);
+
+    const rightRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0.7,
+    });
+    const rightRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.085, 0.006, 8, 24),
+      rightRingMat
+    );
+    rightRing.rotation.y = Math.PI / 2;
+    rightRacketAnchor.add(rightRing);
+
     leftRacketAnchor.add(leftRacketSlot);
     rightRacketAnchor.add(rightRacketSlot);
     scene.add(leftRacketAnchor);
     scene.add(rightRacketAnchor);
 
-    // Barcha GLB modellarni parallel yuklash
+    // Faqat stol va raketka GLB larni yuklaymiz -> maksimal FPS
     let disposed = false;
     let loadedCounter = 0;
     const markLoaded = () => {
@@ -446,15 +434,6 @@ export const TableTennis3D = ({
         setAssetsLoaded(loadedCounter);
       }
     };
-
-    const leftCharUrl =
-      leftCharacter === "female"
-        ? "/models/girl-tennis.glb"
-        : "/models/bola-tennis.glb";
-    const rightCharUrl =
-      rightCharacter === "female"
-        ? "/models/girl-tennis.glb"
-        : "/models/bola-tennis.glb";
 
     loadModelCached("/models/ping-pong-table.glb")
       .then((sceneObj) => {
@@ -476,27 +455,7 @@ export const TableTennis3D = ({
       })
       .catch(() => {});
 
-    loadModelCached(leftCharUrl)
-      .then((sceneObj) => {
-        if (disposed) return;
-        leftCharSlot.clear();
-        leftCharSlot.add(prepareCharacterModel(sceneObj, leftCharacter, "left"));
-        markLoaded();
-      })
-      .catch(() => {});
-
-    loadModelCached(rightCharUrl)
-      .then((sceneObj) => {
-        if (disposed) return;
-        rightCharSlot.clear();
-        rightCharSlot.add(
-          prepareCharacterModel(sceneObj, rightCharacter, "right")
-        );
-        markLoaded();
-      })
-      .catch(() => {});
-
-    // Sichqoncha bilan boshqarish va Click orqali Serve
+    // Sichqoncha harakati va Chap / O'ng tugma / Space + Click boshqaruvi
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
     const tablePlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -TABLE_SURFACE_Y);
@@ -514,7 +473,6 @@ export const TableTennis3D = ({
 
       if (raycaster.ray.intersectPlane(tablePlane, intersectPt)) {
         nextZ = intersectPt.z;
-        // Stol chetidan sal ichkari/tashqari chuqurlikni ham nozik boshqarish
         const sideSign = playerRef.current === "left" ? -1 : 1;
         const clampedDepth = Math.max(
           1.18,
@@ -555,19 +513,44 @@ export const TableTennis3D = ({
       }
     };
 
-    const handlePointerDown = () => {
+    const handlePointerDown = (e: PointerEvent) => {
       soundEngine.unlock();
       if (!activeRef.current) return;
       const cur = localStateRef.current;
+      if (cur.phase === "point_over" || cur.winner) return;
+
+      // Chap sichqoncha = "power" (udar), O'ng sichqoncha = "soft" (astagina qaytarish)
+      // Space bosib turilgan holda bosilsa = "super" (100% bo'lsa)
+      const baseKind: SwingKind = e.button === 2 ? "soft" : "power";
+      const myMeter =
+        playerRef.current === "left" ? cur.leftSuper : cur.rightSuper;
+      const wantsSuper =
+        Boolean(keysRef.current["Space"]) && myMeter >= SUPER_MAX;
+      const swingKind: SwingKind = wantsSuper ? "super" : baseKind;
+
       if (cur.phase === "serve_ready" && cur.currentServer === playerRef.current) {
         const aimBias = Math.max(-1, Math.min(1, myPaddleRef.current.z / 0.65));
         if (modeRef.current === "online" && playerRef.current === "right") {
-          sendMessageRef.current({ type: "serve", aimBias });
+          sendMessageRef.current({ type: "serve", aimBias, kind: swingKind });
         } else {
-          const res = launchServe(cur, playerRef.current, aimBias);
+          const res = launchServe(cur, playerRef.current, aimBias, swingKind);
           localStateRef.current = res.state;
-          soundEngine.playPaddleHit(1);
+          soundEngine.playPaddleHit(swingKind);
         }
+        localVisualSwingRef.current = { timer: 0.24, kind: swingKind };
+        return;
+      }
+
+      // Rally paytida zarba berish (hech nima bosilmasa to'p o'tib ketadi!)
+      localVisualSwingRef.current = { timer: 0.24, kind: swingKind };
+      if (modeRef.current === "online" && playerRef.current === "right") {
+        sendMessageRef.current({ type: "swing", kind: swingKind });
+      } else {
+        localStateRef.current = triggerPaddleSwing(
+          cur,
+          playerRef.current,
+          swingKind
+        );
       }
     };
 
@@ -584,17 +567,19 @@ export const TableTennis3D = ({
     };
     window.addEventListener("resize", handleResize);
 
-    // 60 FPS fizika va render sikli
+    // 60 FPS fizika, slow-motion orbit kamera va render sikli
     let rafId = 0;
     let lastTime = performance.now();
     let fpsFrames = 0;
     let fpsClock = lastTime;
-    let leftSwing = 0;
-    let rightSwing = 0;
+    let leftHitImpulse = 0;
+    let rightHitImpulse = 0;
     let bounceRingAlpha = 0;
     let prevLeftZ = 0;
     let prevRightZ = 0;
     let lastHudKey = "";
+    let prevWinner: PlayerSide | null = null;
+    let orbitAngle = 0.6;
 
     const targetCamPos = new THREE.Vector3(0, 2.1, 3.3);
     const targetLookAt = new THREE.Vector3(0, 0.78, 0);
@@ -602,12 +587,24 @@ export const TableTennis3D = ({
 
     const handleEvents = (events: SoundEvent[], state: GameState) => {
       for (const ev of events) {
-        if (ev === "paddle_left") {
-          leftSwing = 1;
-          soundEngine.playPaddleHit(1);
-        } else if (ev === "paddle_right") {
-          rightSwing = 1;
-          soundEngine.playPaddleHit(1);
+        if (ev === "paddle_left_power") {
+          leftHitImpulse = 1;
+          soundEngine.playPaddleHit("power");
+        } else if (ev === "paddle_left_soft") {
+          leftHitImpulse = 0.55;
+          soundEngine.playPaddleHit("soft");
+        } else if (ev === "paddle_left_super") {
+          leftHitImpulse = 1.45;
+          soundEngine.playPaddleHit("super");
+        } else if (ev === "paddle_right_power") {
+          rightHitImpulse = 1;
+          soundEngine.playPaddleHit("power");
+        } else if (ev === "paddle_right_soft") {
+          rightHitImpulse = 0.55;
+          soundEngine.playPaddleHit("soft");
+        } else if (ev === "paddle_right_super") {
+          rightHitImpulse = 1.45;
+          soundEngine.playPaddleHit("super");
         } else if (ev === "table_bounce") {
           soundEngine.playTableBounce(1);
           bounceRing.position.set(state.ballX, TABLE_SURFACE_Y + 0.004, state.ballZ);
@@ -627,7 +624,6 @@ export const TableTennis3D = ({
       const dt = Math.min(0.033, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
-      // FPS o'lchash
       fpsFrames += 1;
       if (now - fpsClock >= 500) {
         setFps(Math.round((fpsFrames * 1000) / (now - fpsClock)));
@@ -635,12 +631,17 @@ export const TableTennis3D = ({
         fpsClock = now;
       }
 
+      localVisualSwingRef.current.timer = Math.max(
+        0,
+        localVisualSwingRef.current.timer - dt
+      );
+
       const isOnline = modeRef.current === "online";
       const mySide = playerRef.current;
       const isPlaying = activeRef.current;
       const preset = cameraPresetRef.current;
 
-      if (isPlaying) {
+      if (isPlaying && localStateRef.current.phase !== "point_over") {
         let dz = 0;
         let dx = 0;
         const speed = PADDLE_MOVE_SPEED * dt;
@@ -663,7 +664,11 @@ export const TableTennis3D = ({
           const nextX = clampPaddleX(myPaddleRef.current.x + dx, mySide);
           myPaddleRef.current = { x: nextX, z: nextZ };
           if (isOnline) {
-            sendMessageRef.current({ type: "paddle", x: nextX, z: nextZ });
+            sendMessageRef.current({
+              type: "paddle",
+              x: nextX,
+              z: nextZ,
+            });
           }
         }
       }
@@ -684,14 +689,24 @@ export const TableTennis3D = ({
           };
           localStateRef.current = currentState;
         }
-      } else if (isPlaying) {
-        // Host (yoki Bot rejimi) haqiqiy 3D fizikasini hisoblaydi
-        if (isOnline && pendingServeBiasRef.current !== null) {
-          const bias = pendingServeBiasRef.current;
-          pendingServeBiasRef.current = null;
-          const serveRes = launchServe(currentState, "right", bias);
+      } else if (isPlaying || currentState.phase === "point_over") {
+        if (isOnline && pendingServeRef.current !== null) {
+          const serveReq = pendingServeRef.current;
+          pendingServeRef.current = null;
+          const serveRes = launchServe(
+            currentState,
+            "right",
+            serveReq.aimBias,
+            serveReq.kind
+          );
           currentState = serveRes.state;
           handleEvents(serveRes.events, currentState);
+        }
+
+        if (isOnline && pendingSwingRef.current !== null) {
+          const swingReq = pendingSwingRef.current;
+          pendingSwingRef.current = null;
+          currentState = triggerPaddleSwing(currentState, "right", swingReq);
         }
 
         const nextLeftX = myPaddleRef.current.x;
@@ -704,16 +719,30 @@ export const TableTennis3D = ({
           const botPos = updateBotPaddle3D(currentState, "right", dt);
           nextRightX = botPos.x;
           nextRightZ = botPos.z;
+          if (botPos.swingKind) {
+            currentState = triggerPaddleSwing(
+              currentState,
+              "right",
+              botPos.swingKind
+            );
+          }
 
           if (
             currentState.phase === "serve_ready" &&
             currentState.currentServer === "right" &&
             currentState.serveBotTimer <= 0
           ) {
+            const botServeKind: SwingKind =
+              currentState.rightSuper >= SUPER_MAX && Math.random() < 0.45
+                ? "super"
+                : Math.random() < 0.65
+                  ? "power"
+                  : "soft";
             const botServe = launchServe(
               currentState,
               "right",
-              Math.sin(now * 0.003) * 0.5
+              Math.sin(now * 0.003) * 0.5,
+              botServeKind
             );
             currentState = botServe.state;
             handleEvents(botServe.events, currentState);
@@ -748,13 +777,19 @@ export const TableTennis3D = ({
         }
       }
 
-      // HUD faqat ochko/bosqich/xabar o'zgargandagina yangilanadi (React re-render nol!)
-      const hudKey = `${currentState.leftScore}-${currentState.rightScore}-${currentState.currentServer}-${currentState.phase}-${currentState.lastEventText}-${currentState.winner}`;
+      if (!prevWinner && currentState.winner) {
+        soundEngine.playWinFanfare();
+      }
+      prevWinner = currentState.winner;
+
+      const hudKey = `${currentState.leftScore}-${currentState.rightScore}-${currentState.leftSuper}-${currentState.rightSuper}-${currentState.currentServer}-${currentState.phase}-${currentState.lastEventText}-${currentState.winner}`;
       if (hudKey !== lastHudKey) {
         lastHudKey = hudKey;
         onHudUpdateRef.current({
           leftScore: currentState.leftScore,
           rightScore: currentState.rightScore,
+          leftSuper: currentState.leftSuper,
+          rightSuper: currentState.rightSuper,
           currentServer: currentState.currentServer,
           phase: currentState.phase,
           deuce: isDeuce(currentState.leftScore, currentState.rightScore),
@@ -763,9 +798,9 @@ export const TableTennis3D = ({
         });
       }
 
-      // Animatsiyalar
-      leftSwing = Math.max(0, leftSwing - dt * 5.5);
-      rightSwing = Math.max(0, rightSwing - dt * 5.5);
+      // Vizual raketka zarba animatsiyalari
+      leftHitImpulse = Math.max(0, leftHitImpulse - dt * 5.2);
+      rightHitImpulse = Math.max(0, rightHitImpulse - dt * 5.2);
 
       if (bounceRingAlpha > 0) {
         bounceRingAlpha = Math.max(0, bounceRingAlpha - dt * 2.8);
@@ -773,8 +808,21 @@ export const TableTennis3D = ({
         bounceRing.scale.addScalar(dt * 3.5);
       }
 
-      // To'p va soya
+      // To'p va Super Udar aura
       ballMesh.position.set(currentState.ballX, currentState.ballY, currentState.ballZ);
+      superHalo.position.copy(ballMesh.position);
+      if (currentState.superShotActive) {
+        ballMat.color.setHex(0xff6b00);
+        ballMat.emissive.setHex(0xea580c);
+        ballMat.emissiveIntensity = 0.85;
+        superHaloMat.opacity = 0.32 + Math.sin(now * 0.025) * 0.12;
+      } else {
+        ballMat.color.setHex(0xfacc15);
+        ballMat.emissive.setHex(0x713f12);
+        ballMat.emissiveIntensity = 0.28;
+        superHaloMat.opacity = 0;
+      }
+
       const ballOverTable =
         Math.abs(currentState.ballX) <= TABLE_HALF_LENGTH &&
         Math.abs(currentState.ballZ) <= TABLE_HALF_WIDTH &&
@@ -794,81 +842,117 @@ export const TableTennis3D = ({
         0.48 - heightAboveSurface * 0.35
       );
 
-      // O'yinchilar va ularning qo'lidagi raketkalar
+      // Raketkalar harakati va bosish animatsiyasi
       const leftVelZ = currentState.leftPaddleZ - prevLeftZ;
       const rightVelZ = currentState.rightPaddleZ - prevRightZ;
       prevLeftZ = currentState.leftPaddleZ;
       prevRightZ = currentState.rightPaddleZ;
 
-      const isFirstPerson = preset === "firstPerson";
-      leftCharSlot.visible = !(isFirstPerson && mySide === "left");
-      rightCharSlot.visible = !(isFirstPerson && mySide === "right");
+      const leftVisualActive =
+        mySide === "left" && localVisualSwingRef.current.timer > 0
+          ? localVisualSwingRef.current.timer / 0.24
+          : currentState.leftSwingTimer / 0.24;
+      const rightVisualActive =
+        mySide === "right" && localVisualSwingRef.current.timer > 0
+          ? localVisualSwingRef.current.timer / 0.24
+          : currentState.rightSwingTimer / 0.24;
 
-      const leftZOffset = leftCharacter === "female" ? -0.62 : -0.26;
-      const rightZOffset = rightCharacter === "female" ? 0.62 : 0.26;
+      const leftSwingAmt = Math.max(leftHitImpulse, leftVisualActive);
+      const rightSwingAmt = Math.max(rightHitImpulse, rightVisualActive);
 
-      leftCharSlot.position.set(
-        -TABLE_HALF_LENGTH - 0.52,
-        0,
-        currentState.leftPaddleZ * 0.72 + leftZOffset
+      const leftIsSoft =
+        (mySide === "left" && localVisualSwingRef.current.timer > 0
+          ? localVisualSwingRef.current.kind
+          : currentState.leftSwingKind) === "soft";
+      const rightIsSoft =
+        (mySide === "right" && localVisualSwingRef.current.timer > 0
+          ? localVisualSwingRef.current.kind
+          : currentState.rightSwingKind) === "soft";
+
+      leftRingMat.color.setHex(
+        currentState.leftSuper >= SUPER_MAX ? 0xfacc15 : 0x38bdf8
       );
-      rightCharSlot.position.set(
-        TABLE_HALF_LENGTH + 0.52,
-        0,
-        currentState.rightPaddleZ * 0.72 + rightZOffset
+      rightRingMat.color.setHex(
+        currentState.rightSuper >= SUPER_MAX ? 0xfacc15 : 0xf43f5e
       );
 
-      // Raketkalar to'p urish nuqtasida turadi va zarbada siljiydi
       leftRacketAnchor.position.set(
-        currentState.leftPaddleX + leftSwing * 0.14,
-        TABLE_SURFACE_Y + 0.22,
+        currentState.leftPaddleX + leftSwingAmt * (leftIsSoft ? 0.08 : 0.2),
+        TABLE_SURFACE_Y + 0.2,
         currentState.leftPaddleZ
       );
       rightRacketAnchor.position.set(
-        currentState.rightPaddleX - rightSwing * 0.14,
-        TABLE_SURFACE_Y + 0.22,
+        currentState.rightPaddleX - rightSwingAmt * (rightIsSoft ? 0.08 : 0.2),
+        TABLE_SURFACE_Y + 0.2,
         currentState.rightPaddleZ
       );
 
-      leftRacketSlot.rotation.z = -0.2 - leftSwing * 0.52;
+      leftRacketSlot.rotation.z =
+        -0.14 - leftSwingAmt * (leftIsSoft ? 0.24 : 0.62);
       leftRacketSlot.rotation.x = THREE.MathUtils.clamp(-leftVelZ * 6, -0.35, 0.35);
 
-      rightRacketSlot.rotation.z = 0.2 + rightSwing * 0.52;
-      rightRacketSlot.rotation.x = THREE.MathUtils.clamp(-rightVelZ * 6, -0.35, 0.35);
+      rightRacketSlot.rotation.z =
+        0.14 + rightSwingAmt * (rightIsSoft ? 0.24 : 0.62);
+      rightRacketSlot.rotation.x = THREE.MathUtils.clamp(
+        -rightVelZ * 6,
+        -0.35,
+        0.35
+      );
 
-      // Kamera burchaklari (jumladan First Person!)
-      if (preset === "firstPerson") {
-        const sideSign = isOnline && mySide === "right" ? 1 : -1;
-        const myZ =
-          mySide === "left"
-            ? currentState.leftPaddleZ
-            : currentState.rightPaddleZ;
-        targetCamPos.set(sideSign * 1.72, 1.48, myZ * 0.55);
-        targetLookAt.set(
-          -sideSign * 0.65,
-          TABLE_SURFACE_Y + 0.08,
-          currentState.ballZ * 0.35
+      // Slow-motion paytida kamera to'p atrofida aylanadi!
+      if (currentState.phase === "point_over" && currentState.pointPauseTimer > 0) {
+        orbitAngle += dt * 2.15;
+        targetCamPos.set(
+          currentState.ballX + Math.cos(orbitAngle) * 0.92,
+          Math.max(0.28, currentState.ballY + 0.34),
+          currentState.ballZ + Math.sin(orbitAngle) * 0.92
         );
-      } else if (preset === "player") {
-        const sideSign = isOnline && mySide === "right" ? 1 : -1;
-        const myZ =
-          mySide === "left"
-            ? currentState.leftPaddleZ
-            : currentState.rightPaddleZ;
-        targetCamPos.set(sideSign * 2.95, 2.05, myZ * 0.35);
-        targetLookAt.set(-sideSign * 0.35, TABLE_SURFACE_Y + 0.12, currentState.ballZ * 0.2);
-      } else if (preset === "top") {
-        targetCamPos.set(0, 3.85, 0.45);
-        targetLookAt.set(0, TABLE_SURFACE_Y, 0);
+        targetLookAt.set(
+          currentState.ballX,
+          currentState.ballY,
+          currentState.ballZ
+        );
+        camera.position.lerp(targetCamPos, 0.16);
+        currentLookAt.lerp(targetLookAt, 0.22);
       } else {
-        targetCamPos.set(0, 2.1, 3.15);
-        targetLookAt.set(currentState.ballX * 0.12, TABLE_SURFACE_Y + 0.12, 0);
+        if (preset === "firstPerson") {
+          const sideSign = isOnline && mySide === "right" ? 1 : -1;
+          const myZ =
+            mySide === "left"
+              ? currentState.leftPaddleZ
+              : currentState.rightPaddleZ;
+          targetCamPos.set(sideSign * 1.72, 1.46, myZ * 0.55);
+          targetLookAt.set(
+            -sideSign * 0.65,
+            TABLE_SURFACE_Y + 0.08,
+            currentState.ballZ * 0.35
+          );
+        } else if (preset === "player") {
+          const sideSign = isOnline && mySide === "right" ? 1 : -1;
+          const myZ =
+            mySide === "left"
+              ? currentState.leftPaddleZ
+              : currentState.rightPaddleZ;
+          targetCamPos.set(sideSign * 2.85, 1.98, myZ * 0.35);
+          targetLookAt.set(
+            -sideSign * 0.35,
+            TABLE_SURFACE_Y + 0.12,
+            currentState.ballZ * 0.2
+          );
+        } else if (preset === "top") {
+          targetCamPos.set(0, 3.85, 0.45);
+          targetLookAt.set(0, TABLE_SURFACE_Y, 0);
+        } else {
+          targetCamPos.set(0, 2.1, 3.15);
+          targetLookAt.set(currentState.ballX * 0.12, TABLE_SURFACE_Y + 0.12, 0);
+        }
+
+        const camLerp = preset === "firstPerson" ? 0.22 : 0.12;
+        camera.position.lerp(targetCamPos, camLerp);
+        currentLookAt.lerp(targetLookAt, camLerp + 0.02);
       }
 
-      camera.position.lerp(targetCamPos, isFirstPerson ? 0.22 : 0.12);
-      currentLookAt.lerp(targetLookAt, isFirstPerson ? 0.22 : 0.14);
       camera.lookAt(currentLookAt);
-
       renderer.render(scene, camera);
       rafId = requestAnimationFrame(tick);
     };
@@ -884,37 +968,42 @@ export const TableTennis3D = ({
       floor.geometry.dispose();
       (floor.material as THREE.Material).dispose();
       ballMesh.geometry.dispose();
-      (ballMesh.material as THREE.Material).dispose();
+      ballMat.dispose();
+      superHalo.geometry.dispose();
+      superHaloMat.dispose();
       ballShadow.geometry.dispose();
       (ballShadow.material as THREE.Material).dispose();
       bounceRing.geometry.dispose();
       bounceRingMat.dispose();
+      leftRing.geometry.dispose();
+      leftRingMat.dispose();
+      rightRing.geometry.dispose();
+      rightRingMat.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, [leftCharacter, rightCharacter, opponentPaddleRef, pendingServeBiasRef, remoteStateRef]);
+  }, [opponentPaddleRef, pendingServeRef, pendingSwingRef, remoteStateRef]);
 
   return (
-    <div className="game-container game-container-3d">
+    <div
+      className="game-container game-container-3d"
+      onContextMenu={(e) => e.preventDefault()}
+    >
       <div ref={mountRef} className="game-canvas-3d" />
       <div className="game-info">
         <div>
-          Siz:{" "}
-          {mode === "bot"
-            ? `Chap (${leftCharacter === "female" ? "Ayol" : "Erkak"})`
-            : `${player === "left" ? "Chap" : "O'ng"} (${
-                (player === "left" ? leftCharacter : rightCharacter) === "female"
-                  ? "Ayol"
-                  : "Erkak"
-              })`}
+          <strong>{leftName}</strong> vs <strong>{rightName}</strong>
         </div>
-        <div>Harakat: Sichqoncha / A,D / ←,→ | Uzatish: Click yoki Space</div>
+        <div>
+          Chap Click: Kuchli udar • O&apos;ng Click: Sekin qaytarish • Space +
+          Click: Super Udar
+        </div>
         <div className="model-badge">
-          {assetsLoaded >= 4
-            ? `⚡ ${fps} FPS • 3D Modellar tayyor`
-            : `⚡ ${fps} FPS • Modellar yuklanmoqda (${assetsLoaded}/4)...`}
+          {assetsLoaded >= 2
+            ? `⚡ ${fps} FPS • Stol va Raketka 3D tayyor`
+            : `⚡ ${fps} FPS • 3D modellar yuklanmoqda (${assetsLoaded}/2)...`}
         </div>
       </div>
     </div>

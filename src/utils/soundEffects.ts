@@ -30,27 +30,52 @@ class SoundEngine {
     return this.muted;
   }
 
-  public playPaddleHit(intensity = 1) {
+  public playPaddleHit(kind: "power" | "soft" | "super" = "power") {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const vol = Math.min(0.45, Math.max(0.12, 0.25 * intensity));
-
-    // Raketka rezina + yog'och "tok" ovozi
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
+
+    if (kind === "soft") {
+      // Astagina qaytarish ovozi
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(240, now);
+      osc.frequency.exponentialRampToValueAtTime(110, now + 0.035);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.05);
+      return;
+    }
+
+    if (kind === "super") {
+      // Kuchli Super Udar ovozi
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(95, now + 0.14);
+      gain.gain.setValueAtTime(0.38, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
+      return;
+    }
+
+    // Oddiy kuchli zarba ("udar")
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(320 + intensity * 70, now);
-    osc.frequency.exponentialRampToValueAtTime(115, now + 0.045);
-
-    gain.gain.setValueAtTime(vol, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-
+    osc.frequency.setValueAtTime(380, now);
+    osc.frequency.exponentialRampToValueAtTime(125, now + 0.05);
+    gain.gain.setValueAtTime(0.28, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.06);
+    osc.stop(now + 0.065);
   }
 
   public playTableBounce(intensity = 1) {
@@ -60,7 +85,6 @@ class SoundEngine {
     const now = ctx.currentTime;
     const vol = Math.min(0.4, Math.max(0.08, 0.22 * intensity));
 
-    // Ping-pong to'pining stolga urilish "tik" ovozi
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
@@ -134,6 +158,27 @@ class SoundEngine {
       gain.connect(ctx.destination);
       osc.start(start);
       osc.stop(start + 0.17);
+    });
+  }
+
+  public playWinFanfare() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, idx) => {
+      const start = now + idx * 0.1;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.2, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.3);
     });
   }
 }

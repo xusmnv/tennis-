@@ -21,11 +21,12 @@ import {
 } from "../components/TableTennis3D";
 import {
   PADDLE_X_OFFSET,
+  SUPER_MAX,
   WINNING_SCORE,
-  type CharacterGender,
   type GameState,
   type PlayerSide,
   type SoundEvent,
+  type SwingKind,
 } from "../utils/gameHelpers";
 import { soundEngine } from "../utils/soundEffects";
 
@@ -41,6 +42,8 @@ type TossPhase = "idle" | "tossing" | "revealed" | "playing";
 
 export const GamePage = () => {
   const { user } = useAuth();
+  const defaultName = user?.email ? user.email.split("@")[0] : "O'yinchi";
+
   const [mode, setMode] = useState<"idle" | "online" | "bot">("idle");
   const [roomId, setRoomId] = useState<string | null>(null);
   const [joinRoomInput, setJoinRoomInput] = useState("");
@@ -51,12 +54,9 @@ export const GamePage = () => {
   const [opponentReady, setOpponentReady] = useState(false);
   const [myReady, setMyReady] = useState(false);
 
-  // Qahramon tanlash (ikkalasi bir xil jinsni tanlay olmaydi)
-  const [myCharacter, setMyCharacter] = useState<CharacterGender | null>(null);
-  const [opponentCharacter, setOpponentCharacter] =
-    useState<CharacterGender | null>(null);
+  const [playerName, setPlayerName] = useState(defaultName);
+  const [opponentName, setOpponentName] = useState("Raqib");
 
-  // Qur'a tashlash (kim birinchi uzatishini aniqlash)
   const [tossPhase, setTossPhase] = useState<TossPhase>("idle");
   const [firstServer, setFirstServer] = useState<PlayerSide>("left");
 
@@ -68,6 +68,8 @@ export const GamePage = () => {
   const [hud, setHud] = useState<HudSnapshot>({
     leftScore: 0,
     rightScore: 0,
+    leftSuper: 0,
+    rightSuper: 0,
     currentServer: "left",
     phase: "serve_ready",
     deuce: false,
@@ -81,7 +83,10 @@ export const GamePage = () => {
 
   const sendRef = useRef<((payload: GameMessage) => void) | null>(null);
   const opponentPaddleRef = useRef({ x: PADDLE_X_OFFSET, z: 0 });
-  const pendingServeBiasRef = useRef<number | null>(null);
+  const pendingServeRef = useRef<{ aimBias: number; kind: SwingKind } | null>(
+    null
+  );
+  const pendingSwingRef = useRef<SwingKind | null>(null);
   const remoteStateRef = useRef<{
     state: GameState;
     events: SoundEvent[];
@@ -91,8 +96,7 @@ export const GamePage = () => {
 
   const myReadyRef = useRef(false);
   const opponentReadyRef = useRef(false);
-  const myCharacterRef = useRef<CharacterGender | null>(null);
-  const opponentCharacterRef = useRef<CharacterGender | null>(null);
+  const playerNameRef = useRef(defaultName);
   const playerRef = useRef<PlayerSide>("left");
   const tossTimersRef = useRef<number[]>([]);
 
@@ -105,12 +109,8 @@ export const GamePage = () => {
   }, [opponentReady]);
 
   useEffect(() => {
-    myCharacterRef.current = myCharacter;
-  }, [myCharacter]);
-
-  useEffect(() => {
-    opponentCharacterRef.current = opponentCharacter;
-  }, [opponentCharacter]);
+    playerNameRef.current = playerName.trim() || defaultName;
+  }, [playerName, defaultName]);
 
   useEffect(() => {
     playerRef.current = player;
@@ -157,13 +157,15 @@ export const GamePage = () => {
     setConnectionState("new");
     setOpponentReady(false);
     setMyReady(false);
-    setMyCharacter(null);
-    setOpponentCharacter(null);
+    myReadyRef.current = false;
+    opponentReadyRef.current = false;
     setTossPhase("idle");
     setFirstServer("left");
     setHud({
       leftScore: 0,
       rightScore: 0,
+      leftSuper: 0,
+      rightSuper: 0,
       currentServer: "left",
       phase: "serve_ready",
       deuce: false,
@@ -172,7 +174,8 @@ export const GamePage = () => {
     });
     setResetSignal((n) => n + 1);
     opponentPaddleRef.current = { x: PADDLE_X_OFFSET, z: 0 };
-    pendingServeBiasRef.current = null;
+    pendingServeRef.current = null;
+    pendingSwingRef.current = null;
     remoteStateRef.current = null;
   }, [clearTossTimers]);
 
@@ -187,12 +190,12 @@ export const GamePage = () => {
       const t1 = window.setTimeout(() => {
         soundEngine.playCoinToss();
         setTossPhase("revealed");
-      }, 1600);
+      }, 1500);
 
       const t2 = window.setTimeout(() => {
         setResetSignal((n) => n + 1);
         setTossPhase("playing");
-      }, 2900);
+      }, 2700);
 
       tossTimersRef.current.push(t1, t2);
     },
@@ -203,10 +206,7 @@ export const GamePage = () => {
     if (
       playerRef.current !== "left" ||
       !myReadyRef.current ||
-      !opponentReadyRef.current ||
-      !myCharacterRef.current ||
-      !opponentCharacterRef.current ||
-      myCharacterRef.current === opponentCharacterRef.current
+      !opponentReadyRef.current
     ) {
       return;
     }
@@ -222,6 +222,7 @@ export const GamePage = () => {
       setRoomId(nextRoomId);
       setIsInitiator(initiator);
       setPlayer(initiator ? "left" : "right");
+      setOpponentName("Raqib");
       opponentPaddleRef.current = {
         x: initiator ? PADDLE_X_OFFSET : -PADDLE_X_OFFSET,
         z: 0,
@@ -271,7 +272,8 @@ export const GamePage = () => {
     setRoomId(null);
     setMode("bot");
     setPlayer("left");
-    setStatus("Avval qahramoningizni tanlang (Bot qarama-qarshi jinsni oladi)");
+    setOpponentName("Bot Pro");
+    setStatus("Ismingizni kiriting va Qur'a tashlash tugmasini bosing");
   };
 
   const leaveMatch = () => {
@@ -294,13 +296,11 @@ export const GamePage = () => {
 
   const handleDataChannelOpen = useCallback(() => {
     setConnected(true);
-    setStatus("Ulandi! Qahramoningizni tanlang va 'Tayyor bo'lish' ni bosing.");
-    if (myCharacterRef.current) {
-      sendRef.current?.({
-        type: "character",
-        character: myCharacterRef.current,
-      });
-    }
+    setStatus("Ulandi! Ismingizni kiriting va 'Tayyor bo'lish' ni bosing.");
+    sendRef.current?.({
+      type: "playerInfo",
+      name: playerNameRef.current,
+    });
     if (myReadyRef.current) {
       sendRef.current?.({ type: "ready", ready: true });
     }
@@ -309,29 +309,15 @@ export const GamePage = () => {
   const handleDataChannelClose = useCallback(() => {
     setConnected(false);
     setOpponentReady(false);
+    opponentReadyRef.current = false;
     setTossPhase("idle");
     setStatus("Raqib bilan aloqa uzildi.");
   }, []);
 
   const handleDataChannelMessage = useCallback(
     (msg: GameMessage) => {
-      if (msg.type === "character") {
-        opponentCharacterRef.current = msg.character;
-        setOpponentCharacter(msg.character);
-        // Agar ikkala o'yinchi bir vaqtda bir xil jinsni bosgan bo'lsa, guest boshqa jinsni tanlashi kerak
-        if (
-          myCharacterRef.current === msg.character &&
-          playerRef.current === "right"
-        ) {
-          myCharacterRef.current = null;
-          myReadyRef.current = false;
-          setMyCharacter(null);
-          setMyReady(false);
-          sendRef.current?.({ type: "ready", ready: false });
-          setStatus(
-            "Raqib ham shu qahramonni tanladi! Iltimos, boshqa jinsni tanlang."
-          );
-        }
+      if (msg.type === "playerInfo") {
+        setOpponentName(msg.name || "Raqib");
       } else if (msg.type === "ready") {
         opponentReadyRef.current = msg.ready;
         setOpponentReady(msg.ready);
@@ -342,7 +328,9 @@ export const GamePage = () => {
       } else if (msg.type === "toss") {
         runCoinToss(msg.firstServer);
       } else if (msg.type === "serve") {
-        pendingServeBiasRef.current = msg.aimBias;
+        pendingServeRef.current = { aimBias: msg.aimBias, kind: msg.kind };
+      } else if (msg.type === "swing") {
+        pendingSwingRef.current = msg.kind;
       } else if (msg.type === "paddle") {
         opponentPaddleRef.current = { x: msg.x, z: msg.z };
       } else if (msg.type === "state") {
@@ -363,31 +351,28 @@ export const GamePage = () => {
     [runCoinToss, triggerHostOnlineToss]
   );
 
-  const selectCharacter = (gender: CharacterGender) => {
-    soundEngine.unlock();
-    if (mode === "online" && opponentCharacter === gender) {
-      return; // Ikkala o'yinchi bir xil jinsni tanlay olmaydi!
-    }
-    myCharacterRef.current = gender;
-    setMyCharacter(gender);
-    if (mode === "bot") {
-      const oppGender = gender === "male" ? "female" : "male";
-      opponentCharacterRef.current = oppGender;
-      setOpponentCharacter(oppGender);
-    } else {
-      sendGameMessage({ type: "character", character: gender });
+  const handleNameChange = (value: string) => {
+    setPlayerName(value);
+    if (mode === "online" && connected) {
+      sendGameMessage({
+        type: "playerInfo",
+        name: value.trim() || defaultName,
+      });
     }
   };
 
   const handleStartBotMatch = () => {
-    if (!myCharacter || !opponentCharacter) return;
+    soundEngine.unlock();
     const side: PlayerSide = Math.random() < 0.5 ? "left" : "right";
     runCoinToss(side);
   };
 
   const handleReady = () => {
     soundEngine.unlock();
-    if (!myCharacter || myCharacter === opponentCharacter) return;
+    sendGameMessage({
+      type: "playerInfo",
+      name: playerName.trim() || defaultName,
+    });
     myReadyRef.current = true;
     setMyReady(true);
     sendGameMessage({ type: "ready", ready: true });
@@ -430,20 +415,15 @@ export const GamePage = () => {
     return null;
   }
 
-  const leftCharacter: CharacterGender =
-    player === "left"
-      ? myCharacter ?? "male"
-      : opponentCharacter ?? "male";
-  const rightCharacter: CharacterGender =
-    player === "right"
-      ? myCharacter ?? "female"
-      : opponentCharacter ?? "female";
-
-  const canStartOnlineReady =
-    connected &&
-    myCharacter !== null &&
-    (opponentCharacter === null || opponentCharacter !== myCharacter) &&
-    !myReady;
+  const resolvedMyName = playerName.trim() || defaultName;
+  const leftName = player === "left" ? resolvedMyName : opponentName;
+  const rightName = player === "right" ? resolvedMyName : opponentName;
+  const winnerName =
+    hud.winner === "left"
+      ? leftName
+      : hud.winner === "right"
+        ? rightName
+        : null;
 
   return (
     <>
@@ -505,65 +485,38 @@ export const GamePage = () => {
 
             {tossPhase === "idle" && (
               <div className="character-select-card">
-                <h3>O'yinchi qahramonini tanlang</h3>
+                <h3>O&apos;yinga tayyorgarlik</h3>
                 <p className="select-hint">
-                  Qoida: ikkala o'yinchi bir xil jinsdagi qahramonni tanlay olmaydi!
+                  Chap Click: Kuchli zarba • O&apos;ng Click: Sekin qaytarish •
+                  Hech nima bosilmasa to&apos;p o&apos;tib ketadi • Space + Click:
+                  Super Udar
                 </p>
 
-                <div className="character-grid">
-                  <button
-                    type="button"
-                    disabled={mode === "online" && opponentCharacter === "male"}
-                    onClick={() => selectCharacter("male")}
-                    className={`char-card ${
-                      myCharacter === "male" ? "char-card-selected" : ""
-                    }`}
-                  >
-                    <span className="char-emoji">🧑</span>
-                    <strong>Erkak tennischi</strong>
-                    <span className="char-sub">bola-tennis.glb</span>
-                    {mode === "online" && opponentCharacter === "male" && (
-                      <span className="char-taken">Raqib tanlagan</span>
-                    )}
-                    {mode === "bot" && myCharacter === "female" && (
-                      <span className="char-bot">Bot tanlovi</span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={mode === "online" && opponentCharacter === "female"}
-                    onClick={() => selectCharacter("female")}
-                    className={`char-card ${
-                      myCharacter === "female" ? "char-card-selected" : ""
-                    }`}
-                  >
-                    <span className="char-emoji">👩</span>
-                    <strong>Ayol tennischi</strong>
-                    <span className="char-sub">girl-tennis.glb</span>
-                    {mode === "online" && opponentCharacter === "female" && (
-                      <span className="char-taken">Raqib tanlagan</span>
-                    )}
-                    {mode === "bot" && myCharacter === "male" && (
-                      <span className="char-bot">Bot tanlovi</span>
-                    )}
-                  </button>
+                <div className="form-group name-input-wrap">
+                  <label htmlFor="player-name-input">O&apos;yinchi ismingiz</label>
+                  <input
+                    id="player-name-input"
+                    type="text"
+                    maxLength={24}
+                    placeholder="Ismingizni kiriting"
+                    value={playerName}
+                    onChange={(e) => handleNameChange(e.target.value)}
+                  />
                 </div>
 
                 {mode === "bot" ? (
                   <button
                     type="button"
-                    disabled={!myCharacter}
                     onClick={handleStartBotMatch}
                     className="btn-ready start-match-btn"
                   >
-                    🪙 Qur'a tashlash va boshlash
+                    🪙 Qur&apos;a tashlash va boshlash
                   </button>
                 ) : (
                   <div className="online-ready-row">
                     <button
                       type="button"
-                      disabled={!canStartOnlineReady}
+                      disabled={!connected || myReady}
                       onClick={handleReady}
                       className="btn-ready"
                     >
@@ -572,15 +525,11 @@ export const GamePage = () => {
                     <span className="ready-hint">
                       {!connected
                         ? "Raqib P2P ulanishi kutilmoqda..."
-                        : !myCharacter
-                          ? "Avval Erkak yoki Ayol qahramonni tanlang"
-                          : !opponentCharacter
-                            ? "Raqibning qahramon tanlashi kutilmoqda..."
-                            : !myReady
-                              ? "Endi 'Tayyor bo'lish' tugmasini bosing"
-                              : !opponentReady
-                                ? "Raqibning 'Tayyor bo'lish' bosishi kutilmoqda..."
-                                : "Qur'a tashlanmoqda..."}
+                        : !myReady
+                          ? "Boshlash uchun 'Tayyor bo'lish' tugmasini bosing"
+                          : !opponentReady
+                            ? "Raqibning 'Tayyor bo'lish' bosishi kutilmoqda..."
+                            : "Qur'a tashlanmoqda..."}
                     </span>
                   </div>
                 )}
@@ -602,17 +551,11 @@ export const GamePage = () => {
                   {tossPhase === "tossing"
                     ? "Qur'a tashlanmoqda..."
                     : `Qur'a natijasi: ${
-                        firstServer === "left"
-                          ? "Chap o'yinchi"
-                          : mode === "bot"
-                            ? "Bot"
-                            : "O'ng o'yinchi"
+                        firstServer === "left" ? leftName : rightName
                       } birinchi uzatadi!`}
                 </h3>
                 <p>
-                  Chap: {leftCharacter === "female" ? "👩 Ayol" : "🧑 Erkak"} •{" "}
-                  {mode === "bot" ? "Bot" : "O'ng"}:{" "}
-                  {rightCharacter === "female" ? "👩 Ayol" : "🧑 Erkak"}
+                  {leftName} vs {rightName}
                 </p>
               </div>
             )}
@@ -644,7 +587,7 @@ export const GamePage = () => {
                     }
                     onClick={() => setCameraPreset("player")}
                   >
-                    🎥 3-shaxs (O'yinchi)
+                    🎥 3-shaxs (O&apos;yinchi)
                   </button>
                   <button
                     type="button"
@@ -655,7 +598,7 @@ export const GamePage = () => {
                     }
                     onClick={() => setCameraPreset("broadcast")}
                   >
-                    🏟️ Yon ko'rinish
+                    🏟️ Yon ko&apos;rinish
                   </button>
                   <button
                     type="button"
@@ -668,32 +611,26 @@ export const GamePage = () => {
                   </button>
                 </div>
 
-                {hud.winner && (
-                  <div className="winner-banner">
-                    🏆{" "}
-                    {hud.winner === "left"
-                      ? "Chap o'yinchi g'olib bo'ldi!"
-                      : mode === "bot"
-                        ? "Bot g'olib bo'ldi!"
-                        : "O'ng o'yinchi g'olib bo'ldi!"}
-                  </div>
+                {winnerName && (
+                  <div className="winner-banner">🏆 {winnerName} WIN!</div>
                 )}
 
                 <div className="rules-status-bar">
                   <span className="serve-pill">
                     🏓 Uzatish:{" "}
                     <strong>
-                      {hud.currentServer === "left"
-                        ? "Chap"
-                        : mode === "bot"
-                          ? "Bot"
-                          : "O'ng"}
+                      {hud.currentServer === "left" ? leftName : rightName}
                     </strong>
                     {hud.currentServer === player &&
                       hud.phase === "serve_ready" &&
                       !hud.winner &&
-                      " (Click yoki Space!)"}
+                      " (Chap/O'ng Click!)"}
                   </span>
+                  {hud.phase === "point_over" && !hud.winner && (
+                    <span className="slowmo-pill">
+                      🎬 Slow-Motion Replay...
+                    </span>
+                  )}
                   {hud.deuce && (
                     <span className="deuce-pill">
                       🔥 DEUCE (2 ochko farq • 1 ta uzatishdan almashadi)
@@ -708,34 +645,75 @@ export const GamePage = () => {
                   mode={mode === "bot" ? "bot" : "online"}
                   player={player}
                   firstServer={firstServer}
-                  leftCharacter={leftCharacter}
-                  rightCharacter={rightCharacter}
+                  leftName={leftName}
+                  rightName={rightName}
                   active={!hud.winner}
                   resetSignal={resetSignal}
                   cameraPreset={cameraPreset}
                   opponentPaddleRef={opponentPaddleRef}
-                  pendingServeBiasRef={pendingServeBiasRef}
+                  pendingServeRef={pendingServeRef}
+                  pendingSwingRef={pendingSwingRef}
                   remoteStateRef={remoteStateRef}
                   sendMessage={sendGameMessage}
                   onHudUpdate={setHud}
                 />
 
+                {/* Pastki Super Udar ko'rsatkichlari */}
+                <div className="super-meters-row">
+                  <div
+                    className={`super-meter-box ${
+                      hud.leftSuper >= SUPER_MAX ? "super-ready" : ""
+                    }`}
+                  >
+                    <div className="super-meter-head">
+                      <span>⚡ {leftName} Super Udar</span>
+                      <span>{Math.round(hud.leftSuper)}%</span>
+                    </div>
+                    <div className="super-meter-track">
+                      <div
+                        className="super-meter-fill super-fill-left"
+                        style={{ width: `${Math.min(100, hud.leftSuper)}%` }}
+                      />
+                    </div>
+                    {hud.leftSuper >= SUPER_MAX && player === "left" && (
+                      <div className="super-ready-hint">
+                        TAYYOR! SPACE ushlab turib Sichqonchani bosing!
+                      </div>
+                    )}
+                  </div>
+
+                  <div
+                    className={`super-meter-box ${
+                      hud.rightSuper >= SUPER_MAX ? "super-ready" : ""
+                    }`}
+                  >
+                    <div className="super-meter-head">
+                      <span>⚡ {rightName} Super Udar</span>
+                      <span>{Math.round(hud.rightSuper)}%</span>
+                    </div>
+                    <div className="super-meter-track">
+                      <div
+                        className="super-meter-fill super-fill-right"
+                        style={{ width: `${Math.min(100, hud.rightSuper)}%` }}
+                      />
+                    </div>
+                    {hud.rightSuper >= SUPER_MAX && player === "right" && (
+                      <div className="super-ready-hint">
+                        TAYYOR! SPACE ushlab turib Sichqonchani bosing!
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 <div className="scores">
                   <div>
-                    <strong>
-                      Chap ({leftCharacter === "female" ? "👩" : "🧑"}):
-                    </strong>{" "}
-                    {hud.leftScore}
+                    <strong>{leftName}:</strong> {hud.leftScore}
                   </div>
                   <div className="score-target">
                     ({WINNING_SCORE} ochko • 2 farq)
                   </div>
                   <div>
-                    <strong>
-                      {mode === "bot" ? "Bot" : "O'ng"} (
-                      {rightCharacter === "female" ? "👩" : "🧑"}):
-                    </strong>{" "}
-                    {hud.rightScore}
+                    <strong>{rightName}:</strong> {hud.rightScore}
                   </div>
                 </div>
               </>

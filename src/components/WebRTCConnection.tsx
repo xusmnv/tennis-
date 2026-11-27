@@ -2,10 +2,10 @@ import { useEffect, useRef } from "react";
 import { database } from "../firebase";
 import { ref, onValue, push, set } from "firebase/database";
 import type {
-  CharacterGender,
   GameState,
   PlayerSide,
   SoundEvent,
+  SwingKind,
 } from "../utils/gameHelpers";
 
 // Google public STUN serverlar
@@ -15,10 +15,11 @@ const STUN_SERVERS: RTCIceServer[] = [
 ];
 
 export type GameMessage =
-  | { type: "character"; character: CharacterGender }
+  | { type: "playerInfo"; name: string }
   | { type: "ready"; ready: boolean }
   | { type: "toss"; firstServer: PlayerSide }
-  | { type: "serve"; aimBias: number }
+  | { type: "serve"; aimBias: number; kind: SwingKind }
+  | { type: "swing"; kind: SwingKind }
   | { type: "paddle"; x: number; z: number }
   | { type: "state"; state: GameState; events: SoundEvent[] }
   | { type: "restart" };
@@ -72,8 +73,11 @@ export const WebRTCConnection = ({
 
     const sendOverChannel = (payload: GameMessage) => {
       if (!dc || dc.readyState !== "open") return;
-      // Yuqori chastotali state paketlari kanalni to'ldirib yubormasligi uchun
-      if (payload.type === "state" && payload.events.length === 0 && dc.bufferedAmount > 32768) {
+      if (
+        payload.type === "state" &&
+        payload.events.length === 0 &&
+        dc.bufferedAmount > 32768
+      ) {
         return;
       }
       dc.send(JSON.stringify(payload));

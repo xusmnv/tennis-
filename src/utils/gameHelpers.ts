@@ -12,23 +12,36 @@ export const PADDLE_MIN_X = 1.12;
 export const PADDLE_MAX_X = 1.66;
 export const PADDLE_MIN_Z = -0.96;
 export const PADDLE_MAX_Z = 0.96;
-export const PADDLE_HIT_HALF_WIDTH = 0.17;
-export const PADDLE_HIT_REACH_X = 0.16;
-export const PADDLE_HIT_MIN_Y = TABLE_SURFACE_Y - 0.1;
-export const PADDLE_HIT_MAX_Y = TABLE_SURFACE_Y + 0.65;
+export const PADDLE_HIT_HALF_WIDTH = 0.22;
+export const PADDLE_HIT_REACH_X = 0.24;
+export const PADDLE_HIT_MIN_Y = TABLE_SURFACE_Y - 0.12;
+export const PADDLE_HIT_MAX_Y = TABLE_SURFACE_Y + 0.72;
 
-export const PADDLE_MOVE_SPEED = 2.35; // m/s
-export const BOT_MOVE_SPEED = 2.05; // m/s
+export const PADDLE_MOVE_SPEED = 2.45; // m/s
+export const BOT_MOVE_SPEED = 1.95; // m/s
 export const GRAVITY = 8.8; // m/s^2
 export const TABLE_RESTITUTION = 0.86;
 export const WINNING_SCORE = 11;
 
+export const SWING_WINDOW = 0.24; // Sichqoncha bosilgandan keyingi zarba oynasi (soniya)
+export const SLOW_MO_DURATION = 1.85;
+export const SLOW_MO_SCALE = 0.22;
+
+// Super Udar qoidasi: ochko olib to'lish === to'pga teginish bilan to'lish * 2
+export const SUPER_HIT_CHARGE = 15;
+export const SUPER_POINT_CHARGE = SUPER_HIT_CHARGE * 2; // 30
+export const SUPER_MAX = 100;
+
 export type PlayerSide = "left" | "right";
-export type CharacterGender = "male" | "female";
+export type SwingKind = "power" | "soft" | "super";
 export type PlayPhase = "serve_ready" | "serve_flight" | "rally" | "point_over";
 export type SoundEvent =
-  | "paddle_left"
-  | "paddle_right"
+  | "paddle_left_power"
+  | "paddle_left_soft"
+  | "paddle_left_super"
+  | "paddle_right_power"
+  | "paddle_right_soft"
+  | "paddle_right_super"
   | "table_bounce"
   | "net_hit"
   | "point_left"
@@ -46,6 +59,13 @@ export interface GameState {
   leftPaddleZ: number;
   rightPaddleX: number;
   rightPaddleZ: number;
+  leftSwingTimer: number;
+  rightSwingTimer: number;
+  leftSwingKind: SwingKind;
+  rightSwingKind: SwingKind;
+  leftSuper: number;
+  rightSuper: number;
+  superShotActive: boolean;
   leftScore: number;
   rightScore: number;
   firstServer: PlayerSide;
@@ -120,6 +140,13 @@ export const initialGameState = (
     leftPaddleZ: 0,
     rightPaddleX: PADDLE_X_OFFSET,
     rightPaddleZ: 0,
+    leftSwingTimer: 0,
+    rightSwingTimer: 0,
+    leftSwingKind: "power",
+    rightSwingKind: "power",
+    leftSuper: 0,
+    rightSuper: 0,
+    superShotActive: false,
     leftScore: 0,
     rightScore: 0,
     firstServer,
@@ -134,7 +161,7 @@ export const initialGameState = (
     serveBotTimer: 0.9,
     lastEventText:
       firstServer === "left"
-        ? "Chap o'yinchi uzatadi (Click yoki Space)"
+        ? "Chap o'yinchi uzatadi (Chap Click: tez • O'ng Click: sekin)"
         : "O'ng o'yinchi uzatadi",
     winner: null,
   };
@@ -162,6 +189,7 @@ const prepareNextServe = (
     ballVX: 0,
     ballVY: 0,
     ballVZ: 0,
+    superShotActive: false,
     leftScore,
     rightScore,
     currentServer: nextServer,
@@ -178,34 +206,52 @@ const prepareNextServe = (
   };
 };
 
-/**
- * To'pni balistik egri chiziq bilan raqib stoliga qarab urish:
- * haqiqiy gravitatsiya bilan to'rdan oshib o'tadi va stol chetidan tashqariga urilsa Out bo'ladi.
- */
+export const triggerPaddleSwing = (
+  state: GameState,
+  side: PlayerSide,
+  kind: SwingKind
+): GameState => {
+  const meter = side === "left" ? state.leftSuper : state.rightSuper;
+  const resolvedKind: SwingKind =
+    kind === "super" && meter < SUPER_MAX ? "power" : kind;
+
+  if (side === "left") {
+    return {
+      ...state,
+      leftSwingTimer: SWING_WINDOW,
+      leftSwingKind: resolvedKind,
+    };
+  }
+  return {
+    ...state,
+    rightSwingTimer: SWING_WINDOW,
+    rightSwingKind: resolvedKind,
+  };
+};
+
 const computeBallisticShot = (
   fromX: number,
   fromY: number,
   fromZ: number,
   targetX: number,
   targetZ: number,
-  flightSpeedX: number
+  flightSpeedX: number,
+  netClearanceOffset = 0.04
 ) => {
   const dir = targetX > fromX ? 1 : -1;
   const distX = Math.max(0.45, Math.abs(targetX - fromX));
-  let speedX = Math.max(2.3, Math.min(5.6, flightSpeedX));
+  let speedX = Math.max(2.2, Math.min(7.2, flightSpeedX));
   let t = distX / speedX;
 
-  // To'rdan oshib o'tish uchun minimal parvoz vaqti
   const tNet = Math.abs(0 - fromX) / speedX;
-  const minPeakClearance = NET_TOP_Y + BALL_RADIUS + 0.04;
+  const minPeakClearance = NET_TOP_Y + BALL_RADIUS + netClearanceOffset;
   let vy =
     (TABLE_SURFACE_Y + BALL_RADIUS - fromY + 0.5 * GRAVITY * t * t) / t;
 
   const yAtNet = fromY + vy * tNet - 0.5 * GRAVITY * tNet * tNet;
   if (yAtNet < minPeakClearance) {
-    // Biroz balandroq yoy beramiz (yoki tezlikni ozgina kamaytiramiz)
-    const boost = (minPeakClearance - yAtNet) / Math.max(0.12, tNet);
-    vy += boost + 0.15;
+    const boost = (minPeakClearance - yAtNet) / Math.max(0.1, tNet);
+    vy += boost + 0.14;
     speedX *= 0.94;
   }
 
@@ -222,11 +268,24 @@ const computeBallisticShot = (
 export const launchServe = (
   state: GameState,
   side: PlayerSide,
-  aimBias = 0
+  aimBias = 0,
+  kind: SwingKind = "power"
 ): StepResult => {
-  if (state.phase !== "serve_ready" || state.currentServer !== side || state.winner) {
+  if (
+    state.phase !== "serve_ready" ||
+    state.currentServer !== side ||
+    state.winner
+  ) {
     return { state, events: [] };
   }
+
+  const meter = side === "left" ? state.leftSuper : state.rightSuper;
+  const isSuper = kind === "super" && meter >= SUPER_MAX;
+  const resolvedKind: SwingKind = isSuper
+    ? "super"
+    : kind === "soft"
+      ? "soft"
+      : "power";
 
   const dir = side === "left" ? 1 : -1;
   const paddleX = side === "left" ? state.leftPaddleX : state.rightPaddleX;
@@ -236,13 +295,13 @@ export const launchServe = (
   const startY = TABLE_SURFACE_Y + 0.24;
   const startZ = paddleZ;
 
-  // Haqiqiy uzatish: avval o'z yarim stoliga uriladi (~0.62 m to'rdan oldin), so'ng to'rdan oshib raqib yarmiga tushadi
-  const ownBounceX = -dir * 0.68;
+  const ownBounceX =
+    resolvedKind === "soft" ? -dir * 0.55 : -dir * 0.7;
   const ownBounceZ = Math.max(
     -TABLE_HALF_WIDTH + 0.16,
     Math.min(TABLE_HALF_WIDTH - 0.16, paddleZ * 0.5 + aimBias * 0.25)
   );
-  const flightTimeToOwn = 0.23;
+  const flightTimeToOwn = resolvedKind === "soft" ? 0.26 : 0.21;
   const vx = (ownBounceX - startX) / flightTimeToOwn;
   const vz = (ownBounceZ - startZ) / flightTimeToOwn;
   const vy =
@@ -252,7 +311,32 @@ export const launchServe = (
       0.5 * GRAVITY * flightTimeToOwn * flightTimeToOwn) /
     flightTimeToOwn;
 
-  // Serve tezligini shunday tanlaymizki, sakragandan keyin to'rdan oshib raqib yarmiga tushsin
+  const nextLeftSuper =
+    side === "left"
+      ? isSuper
+        ? 0
+        : Math.min(SUPER_MAX, state.leftSuper + SUPER_HIT_CHARGE)
+      : state.leftSuper;
+  const nextRightSuper =
+    side === "right"
+      ? isSuper
+        ? 0
+        : Math.min(SUPER_MAX, state.rightSuper + SUPER_HIT_CHARGE)
+      : state.rightSuper;
+
+  const soundEv: SoundEvent =
+    side === "left"
+      ? resolvedKind === "super"
+        ? "paddle_left_super"
+        : resolvedKind === "soft"
+          ? "paddle_left_soft"
+          : "paddle_left_power"
+      : resolvedKind === "super"
+        ? "paddle_right_super"
+        : resolvedKind === "soft"
+          ? "paddle_right_soft"
+          : "paddle_right_power";
+
   return {
     state: {
       ...state,
@@ -262,15 +346,26 @@ export const launchServe = (
       ballVX: vx,
       ballVY: vy,
       ballVZ: vz,
+      leftSwingTimer: side === "left" ? SWING_WINDOW : state.leftSwingTimer,
+      rightSwingTimer: side === "right" ? SWING_WINDOW : state.rightSwingTimer,
+      leftSwingKind: side === "left" ? resolvedKind : state.leftSwingKind,
+      rightSwingKind: side === "right" ? resolvedKind : state.rightSwingKind,
+      leftSuper: nextLeftSuper,
+      rightSuper: nextRightSuper,
+      superShotActive: isSuper,
       phase: "serve_flight",
       lastHitter: side,
       serverSideBounces: 0,
       receiverSideBounces: 0,
       rallyBouncesOnTarget: 0,
       touchedNetOnServe: false,
-      lastEventText: "Uzatish amalga oshirildi!",
+      lastEventText: isSuper
+        ? "⚡ SUPER UZATISH!"
+        : resolvedKind === "soft"
+          ? "Sekin uzatish amalga oshirildi"
+          : "Tezkor uzatish!",
     },
-    events: [side === "left" ? "paddle_left" : "paddle_right"],
+    events: [soundEv],
   };
 };
 
@@ -278,7 +373,7 @@ export const updateBotPaddle3D = (
   state: GameState,
   botSide: PlayerSide,
   dt: number
-): { x: number; z: number } => {
+): { x: number; z: number; swingKind: SwingKind | null } => {
   const curX = botSide === "left" ? state.leftPaddleX : state.rightPaddleX;
   const curZ = botSide === "left" ? state.leftPaddleZ : state.rightPaddleZ;
 
@@ -288,7 +383,7 @@ export const updateBotPaddle3D = (
 
   const targetZ =
     state.phase === "serve_ready" && state.currentServer === botSide
-      ? 0.22 * Math.sin(performance.now() * 0.002)
+      ? 0.25 * Math.sin(performance.now() * 0.002)
       : comingToBot
         ? clampPaddleZ(state.ballZ)
         : 0;
@@ -298,9 +393,30 @@ export const updateBotPaddle3D = (
   const nextZ =
     Math.abs(dz) <= maxStep ? targetZ : curZ + Math.sign(dz) * maxStep;
 
+  let swingKind: SwingKind | null = null;
+  const botTimer =
+    botSide === "left" ? state.leftSwingTimer : state.rightSwingTimer;
+  const botSuper = botSide === "left" ? state.leftSuper : state.rightSuper;
+
+  if (
+    state.phase === "rally" &&
+    state.rallyBouncesOnTarget >= 1 &&
+    comingToBot &&
+    botTimer <= 0 &&
+    Math.abs(state.ballX - curX) <= PADDLE_HIT_REACH_X &&
+    Math.abs(state.ballZ - nextZ) <= PADDLE_HIT_HALF_WIDTH
+  ) {
+    if (botSuper >= SUPER_MAX && Math.random() < 0.45) {
+      swingKind = "super";
+    } else {
+      swingKind = Math.random() < 0.6 ? "power" : "soft";
+    }
+  }
+
   return {
     x: clampPaddleX(curX, botSide),
     z: clampPaddleZ(nextZ),
+    swingKind,
   };
 };
 
@@ -313,16 +429,58 @@ export const stepPhysics = (
   const dt = Math.min(0.033, Math.max(0.001, dtRaw));
   const events: SoundEvent[] = [];
 
-  if (state.winner) {
-    return { state, events };
-  }
+  let leftSwingTimer = Math.max(0, state.leftSwingTimer - dt);
+  let rightSwingTimer = Math.max(0, state.rightSwingTimer - dt);
 
+  // Ochko olingandan keyin slow-motion kamera aylanishi davomida to'p sekin harakatda qoladi
   if (state.phase === "point_over") {
+    const dtSlow = dt * SLOW_MO_SCALE;
+    let { ballX, ballY, ballZ, ballVX, ballVY, ballVZ } = state;
+    ballVY -= GRAVITY * dtSlow;
+    ballX += ballVX * dtSlow;
+    ballY += ballVY * dtSlow;
+    ballZ += ballVZ * dtSlow;
+
+    const onTable =
+      Math.abs(ballX) <= TABLE_HALF_LENGTH &&
+      Math.abs(ballZ) <= TABLE_HALF_WIDTH;
+    if (onTable && ballY - BALL_RADIUS <= TABLE_SURFACE_Y && ballVY < 0) {
+      ballY = TABLE_SURFACE_Y + BALL_RADIUS;
+      ballVY = -ballVY * 0.65;
+    } else if (ballY - BALL_RADIUS <= 0) {
+      ballY = BALL_RADIUS;
+      ballVY = Math.abs(ballVY) * 0.45;
+      ballVX *= 0.85;
+      ballVZ *= 0.85;
+    }
+
+    if (state.winner) {
+      return {
+        state: {
+          ...state,
+          ballX,
+          ballY,
+          ballZ,
+          ballVX,
+          ballVY,
+          ballVZ,
+          leftSwingTimer,
+          rightSwingTimer,
+          pointPauseTimer: Math.max(0, state.pointPauseTimer - dt),
+        },
+        events,
+      };
+    }
+
     const nextTimer = state.pointPauseTimer - dt;
     if (nextTimer <= 0) {
       return {
         state: prepareNextServe(
-          state,
+          {
+            ...state,
+            leftSwingTimer,
+            rightSwingTimer,
+          },
           state.leftScore,
           state.rightScore,
           state.lastEventText
@@ -330,10 +488,26 @@ export const stepPhysics = (
         events,
       };
     }
+
     return {
-      state: { ...state, pointPauseTimer: nextTimer },
+      state: {
+        ...state,
+        ballX,
+        ballY,
+        ballZ,
+        ballVX,
+        ballVY,
+        ballVZ,
+        leftSwingTimer,
+        rightSwingTimer,
+        pointPauseTimer: nextTimer,
+      },
       events,
     };
+  }
+
+  if (state.winner) {
+    return { state: { ...state, leftSwingTimer, rightSwingTimer }, events };
   }
 
   if (state.phase === "serve_ready") {
@@ -348,13 +522,14 @@ export const stepPhysics = (
         ballX: serveX + (state.currentServer === "left" ? 0.14 : -0.14),
         ballY: TABLE_SURFACE_Y + 0.22 + bob,
         ballZ: serveZ,
+        leftSwingTimer,
+        rightSwingTimer,
         serveBotTimer: Math.max(0, state.serveBotTimer - dt),
       },
       events,
     };
   }
 
-  // Haqiqiy 3D gravitatsiya va harakat
   let {
     ballX,
     ballY,
@@ -362,6 +537,9 @@ export const stepPhysics = (
     ballVX,
     ballVY,
     ballVZ,
+    leftSuper,
+    rightSuper,
+    superShotActive,
     phase,
     lastHitter,
     serverSideBounces,
@@ -383,9 +561,20 @@ export const stepPhysics = (
   const awardPoint = (winnerSide: PlayerSide, reason: string): StepResult => {
     const leftScore = state.leftScore + (winnerSide === "left" ? 1 : 0);
     const rightScore = state.rightScore + (winnerSide === "right" ? 1 : 0);
-    events.push(winnerSide === "left" ? "point_left" : "point_right");
 
+    // Ochko olish to'pga teginishdan 2 barobar ko'p Super Udar to'ldiradi!
+    const nextLeftSuper =
+      winnerSide === "left"
+        ? Math.min(SUPER_MAX, leftSuper + SUPER_POINT_CHARGE)
+        : leftSuper;
+    const nextRightSuper =
+      winnerSide === "right"
+        ? Math.min(SUPER_MAX, rightSuper + SUPER_POINT_CHARGE)
+        : rightSuper;
+
+    events.push(winnerSide === "left" ? "point_left" : "point_right");
     const matchWinner = getMatchWinner(leftScore, rightScore);
+
     return {
       state: {
         ...state,
@@ -395,10 +584,15 @@ export const stepPhysics = (
         ballVX,
         ballVY,
         ballVZ,
+        leftSwingTimer,
+        rightSwingTimer,
+        leftSuper: nextLeftSuper,
+        rightSuper: nextRightSuper,
+        superShotActive,
         leftScore,
         rightScore,
         phase: "point_over",
-        pointPauseTimer: matchWinner ? 0 : 1.05,
+        pointPauseTimer: SLOW_MO_DURATION,
         lastEventText: reason,
         winner: matchWinner,
       },
@@ -420,7 +614,6 @@ export const stepPhysics = (
   ) {
     events.push("net_hit");
     if (ballY >= NET_TOP_Y - 0.038) {
-      // To'rning yuqori lentasiga tegdi
       ballVX *= 0.58;
       ballVY = Math.max(0.8, Math.abs(ballVY) * 0.4);
       ballX = ballVX >= 0 ? NET_THICKNESS + 0.01 : -NET_THICKNESS - 0.01;
@@ -428,7 +621,6 @@ export const stepPhysics = (
         touchedNetOnServe = true;
       }
     } else {
-      // To'rning o'ziga urilib qaytdi
       ballVX = -ballVX * 0.25;
       ballVY *= 0.35;
       ballVZ *= 0.5;
@@ -436,7 +628,7 @@ export const stepPhysics = (
     }
   }
 
-  // 2. Stol yuzasiga urilish (FAKAT stol chegarasi ichida! Yonlarda ko'rinmas devor YO'Q!)
+  // 2. Stol yuzasiga urilish (yonlarda ko'rinmas devor YO'Q!)
   const onTableSurface =
     Math.abs(ballX) <= TABLE_HALF_LENGTH &&
     Math.abs(ballZ) <= TABLE_HALF_WIDTH;
@@ -454,21 +646,33 @@ export const stepPhysics = (
         if (serverSideBounces > 1) {
           const opp: PlayerSide =
             state.currentServer === "left" ? "right" : "left";
-          return awardPoint(opp, "Uzatish xatosi: to'p o'z maydonida 2 marta sakradi");
+          return awardPoint(opp, "Uzatish xatosi: o'z maydonida 2 marta sakradi");
         }
-        // Serve o'z yarmidan sakragach to'rdan oshib raqib yarmiga uchadi
         const dir = state.currentServer === "left" ? 1 : -1;
-        const speedX = Math.max(3.1, Math.abs(ballVX));
-        const targetX = dir * 0.85;
+        const speedX =
+          state.leftSwingKind === "super" || state.rightSwingKind === "super"
+            ? 4.6
+            : state.leftSwingKind === "soft" || state.rightSwingKind === "soft"
+              ? 2.55
+              : 3.35;
+        const targetX =
+          dir * (speedX < 2.8 ? 0.62 : 0.9);
         const targetZ = Math.max(
           -TABLE_HALF_WIDTH + 0.14,
           Math.min(TABLE_HALF_WIDTH - 0.14, ballZ + ballVZ * 0.35)
         );
-        const t = Math.abs(targetX - ballX) / speedX;
-        ballVX = dir * speedX;
-        ballVY =
-          (TABLE_SURFACE_Y + BALL_RADIUS - ballY + 0.5 * GRAVITY * t * t) / t;
-        ballVZ = (targetZ - ballZ) / t;
+        const shot = computeBallisticShot(
+          ballX,
+          ballY,
+          ballZ,
+          targetX,
+          targetZ,
+          speedX,
+          0.05
+        );
+        ballVX = shot.ballVX;
+        ballVY = shot.ballVY;
+        ballVZ = shot.ballVZ;
       } else {
         if (serverSideBounces === 0) {
           const opp: PlayerSide =
@@ -480,7 +684,7 @@ export const stepPhysics = (
           events.push("let_serve");
           return {
             state: prepareNextServe(
-              state,
+              { ...state, leftSwingTimer, rightSwingTimer, leftSuper, rightSuper },
               state.leftScore,
               state.rightScore,
               "LET! To'p to'rga tegdi — qayta uzatish"
@@ -494,7 +698,6 @@ export const stepPhysics = (
             "Eys! Raqib uzatishni qaytara olmadi"
           );
         }
-        // Legal uzatish qabul qilindi -> rally bosqichi boshlanadi
         phase = "rally";
         rallyBouncesOnTarget = 1;
       }
@@ -511,11 +714,15 @@ export const stepPhysics = (
     }
   }
 
-  // 3. Raketka zarbasi (faqat to'p raqib yarmida 1 marta sakragandan keyin urish mumkin!)
+  // 3. Raketka zarbasi: FAQAT sichqoncha tugmasi bosilgan bo'lsa (swingTimer > 0) uradi, aks holda o'tib ketadi!
   const checkPaddleStrike = (side: PlayerSide): boolean => {
     if (lastHitter === side) return false;
     if (phase === "serve_flight") return false;
     if (rallyBouncesOnTarget < 1) return false;
+
+    const swingTimer = side === "left" ? leftSwingTimer : rightSwingTimer;
+    const swingKind = side === "left" ? state.leftSwingKind : state.rightSwingKind;
+    if (swingTimer <= 0) return false;
 
     const px = side === "left" ? state.leftPaddleX : state.rightPaddleX;
     const pz = side === "left" ? state.leftPaddleZ : state.rightPaddleZ;
@@ -527,8 +734,15 @@ export const stepPhysics = (
     const inX = Math.abs(ballX - px) <= PADDLE_HIT_REACH_X;
     const inZ = Math.abs(ballZ - pz) <= PADDLE_HIT_HALF_WIDTH;
     const inY = ballY >= PADDLE_HIT_MIN_Y && ballY <= PADDLE_HIT_MAX_Y;
-
     if (!inX || !inZ || !inY) return false;
+
+    const meter = side === "left" ? leftSuper : rightSuper;
+    const isSuper = swingKind === "super" && meter >= SUPER_MAX;
+    const effectiveKind: SwingKind = isSuper
+      ? "super"
+      : swingKind === "soft"
+        ? "soft"
+        : "power";
 
     const dir = side === "left" ? 1 : -1;
     const offsetZ = Math.max(
@@ -537,10 +751,23 @@ export const stepPhysics = (
     );
     const swingFactor = Math.min(1.5, Math.abs(pVZ) * 0.25);
 
-    // Z bo'ylab burchak va raketka harakati ta'siri (juda keskin burilsa Out bo'lishi mumkin!)
-    const aimZ = ballZ + offsetZ * 0.62 + pVZ * 0.16;
-    const targetX = dir * (0.72 + Math.min(0.62, swingFactor * 0.35 + Math.abs(offsetZ) * 0.15));
-    const speedX = 3.55 + swingFactor * 1.15;
+    let speedX = 4.65 + swingFactor * 0.85;
+    let targetX =
+      dir * (0.88 + Math.min(0.45, swingFactor * 0.28 + Math.abs(offsetZ) * 0.14));
+    let aimZ = ballZ + offsetZ * 0.65 + pVZ * 0.15;
+    let clearance = 0.035;
+
+    if (effectiveKind === "soft") {
+      speedX = 2.75 + Math.abs(offsetZ) * 0.25;
+      targetX = dir * (0.58 + Math.abs(offsetZ) * 0.18);
+      aimZ = ballZ + offsetZ * 0.36 + pVZ * 0.08;
+      clearance = 0.095;
+    } else if (effectiveKind === "super") {
+      speedX = 6.4 + swingFactor * 0.6;
+      targetX = dir * (1.06 + Math.min(0.24, Math.abs(offsetZ) * 0.12));
+      aimZ = ballZ + offsetZ * 0.56 + pVZ * 0.12;
+      clearance = 0.022;
+    }
 
     const shot = computeBallisticShot(
       ballX,
@@ -548,16 +775,40 @@ export const stepPhysics = (
       ballZ,
       targetX,
       aimZ,
-      speedX
+      speedX,
+      clearance
     );
 
     ballVX = shot.ballVX;
     ballVY = shot.ballVY;
     ballVZ = shot.ballVZ;
-    ballX = px + dir * (PADDLE_HIT_REACH_X * 0.55);
+    ballX = px + dir * (PADDLE_HIT_REACH_X * 0.52);
     lastHitter = side;
     rallyBouncesOnTarget = 0;
-    events.push(side === "left" ? "paddle_left" : "paddle_right");
+    superShotActive = isSuper;
+
+    // Zarba oynasini yopamiz (bitta bosish bitta zarba)
+    if (side === "left") {
+      leftSwingTimer = 0;
+      leftSuper = isSuper ? 0 : Math.min(SUPER_MAX, leftSuper + SUPER_HIT_CHARGE);
+    } else {
+      rightSwingTimer = 0;
+      rightSuper = isSuper ? 0 : Math.min(SUPER_MAX, rightSuper + SUPER_HIT_CHARGE);
+    }
+
+    events.push(
+      side === "left"
+        ? effectiveKind === "super"
+          ? "paddle_left_super"
+          : effectiveKind === "soft"
+            ? "paddle_left_soft"
+            : "paddle_left_power"
+        : effectiveKind === "super"
+          ? "paddle_right_super"
+          : effectiveKind === "soft"
+            ? "paddle_right_soft"
+            : "paddle_right_power"
+    );
     return true;
   };
 
@@ -565,7 +816,7 @@ export const stepPhysics = (
     checkPaddleStrike("right");
   }
 
-  // 4. Polga tushish yoki stoldan tashqariga chiqib ketish (ko'rinmas devor yo'q!)
+  // 4. Polga tushish yoki yon/orqa chegaradan chiqish (Out!)
   if (ballY - BALL_RADIUS <= 0) {
     ballY = BALL_RADIUS;
     if (phase === "serve_flight") {
@@ -587,12 +838,14 @@ export const stepPhysics = (
     return awardPoint(opponent, "Out! To'p stolga tegmasdan tashqariga chiqdi");
   }
 
-  // Agar to'p yon chiziqdan ancha uzoqqa uchib ketgan bo'lsa ham darhol Out hisoblash (uzoq kutmaslik uchun)
-  if (Math.abs(ballZ) > 2.2 || Math.abs(ballX) > 2.5) {
+  if (Math.abs(ballZ) > 2.05 || Math.abs(ballX) > 2.35) {
     const striker = lastHitter ?? state.currentServer;
     const opponent: PlayerSide = striker === "left" ? "right" : "left";
     if (rallyBouncesOnTarget === 1 && phase === "rally") {
-      return awardPoint(striker, "Kuchli burchak zarbasi!");
+      return awardPoint(
+        striker,
+        superShotActive ? "⚡ SUPER UDAR OCHKOSI!" : "Kuchli burchak zarbasi!"
+      );
     }
     return awardPoint(opponent, "Out! To'p tashqariga chiqdi");
   }
@@ -606,6 +859,11 @@ export const stepPhysics = (
       ballVX,
       ballVY,
       ballVZ,
+      leftSwingTimer,
+      rightSwingTimer,
+      leftSuper,
+      rightSuper,
+      superShotActive,
       phase,
       lastHitter,
       serverSideBounces,

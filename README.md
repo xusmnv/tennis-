@@ -1,22 +1,26 @@
-# 🏓 Stol Tennis 3D (Real Fizika & ITTF Qoidalari)
+# 🏓 Stol Tennis 3D (Real Fizika, Super Udar & ITTF Qoidalari)
 
 React, TypeScript, Vite, Three.js, Web Audio API, Firebase (Auth + Realtime Database) va WebRTC yordamida yaratilgan real-vaqt **3D** stol tennisi o'yini.
 
 ## Imkoniyatlar
 
-- **Haqiqiy 3D Modellar (Three.js + GLB)**:
-  - `ping-pong-table.glb`: stol tennisi stoli va to'ri
-  - `tennis-racket.glb`: o'yinchilar qo'lidagi 3D raketka
-  - `bola-tennis.glb` va `girl-tennis.glb`: erkak va ayol o'yinchi qahramonlari
-- **Qahramon tanlash**: o'yindan oldin har bir o'yinchi erkak yoki ayol qahramonni tanlaydi (ikkalasi bir xil jinsni tanlashi cheklangan)
-- **Qur'a tashlash**: o'yin boshlanishida birinchi uzatuvchi tasodifiy qur'a orqali aniqlanadi
-- **Haqiqiy 3D fizika va ITTF qoidalari**:
-  - Gravitatsiya, to'r to'qnashuvi, stol sakrashi, yonlarda ko'rinmas devor yo'q (Out!)
-  - Uzatishda avval o'z maydoniga, keyin raqib maydoniga tushish sharti va *Let* (to'rga tegsa qayta uzatish)
-  - 11 ochkogacha o'yin, 10:10 dan *Deuce* (2 ochko farq), har 2 ochkoda (Deuce'da har 1 ochkoda) uzatish almashishi
+- **3D Stol va Raketkalar (Three.js + GLB)**:
+  - `public/models/ping-pong-table.glb`: stol tennisi stoli va to'ri
+  - `public/models/tennis-racket.glb`: ikkala o'yinchi uchun animatsiyali 3D raketkalar
+- **Sichqoncha bilan aniq zarba boshqaruvi**:
+  - **Chap tugma**: Kuchli zarba (*udar*)
+  - **O'ng tugma**: Astagina yumshoq qaytarish
+  - **Hech nima bosilmasa**: to'p raketka yonidan o'tib ketadi
+- **Super Udar tizimi**:
+  - Har bir to'pga teginishda `+15%`, ochko olishda esa **2 barobar** (`+30%`) to'ladi
+  - `100%` ga yetganda **`Space` ni bosib turib Sichqonchani bosish** orqali Super Udar amalga oshiriladi
+- **Slow-Motion Kamera Replay**: har bir ochko olinganda to'p sekinlashadi va kamera to'p atrofida aylanadi
+- **Haqiqiy ITTF qoidalari & Qur'a tashlash**:
+  - O'yin boshlanishidan oldin kim birinchi uzatishi qur'a bilan aniqlanadi
+  - 11 ochko (10:10 dan *Deuce* — 2 ochko farq), har 2 ochkoda (*Deuce*'da har 1 ochkoda) uzatish almashishi, *Let*, *Out* (ko'rinmas devor yo'q)
+  - G'olib aniqlanganda **`<Ism> WIN!`** e'lon qilinadi
 - **4 ta kamera burchagi**: `1-shaxs (First Person)`, `3-shaxs (O'yinchi)`, `Yon ko'rinish`, `Yuqori 3D`
-- **To'p ovozlari (Web Audio API)**: raketka zarbasi, stol sakrashi, to'r, qur'a va ochko tovushlari
-- **60 FPS optimizatsiya**: soddalashtirilgan GLB modellar, keshlash va yengil soya hisobi
+- **To'p ovozlari (Web Audio API)**: kuchli/sekin/super zarba, stol sakrashi, to'r, qur'a, ochko va g'alaba fanfarasi
 
 ## O'rnatish va ishga tushirish
 

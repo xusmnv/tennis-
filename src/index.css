@@ -336,13 +336,18 @@ code {
 }
 
 .winner-banner {
-  padding: 12px 20px;
-  border-radius: 8px;
-  background: rgba(16, 185, 129, 0.15);
-  border: 1px solid rgba(16, 185, 129, 0.45);
+  padding: 16px 28px;
+  border-radius: 12px;
+  background: linear-gradient(
+    135deg,
+    rgba(16, 185, 129, 0.2),
+    rgba(250, 204, 21, 0.18)
+  );
+  border: 2px solid #10b981;
   color: #10b981;
-  font-weight: 700;
-  font-size: 18px;
+  font-weight: 800;
+  font-size: 24px;
+  letter-spacing: 0.4px;
 }
 
 .game-container {
@@ -564,6 +569,83 @@ code {
 .event-pill {
   border-color: var(--accent-border);
   color: var(--accent);
+}
+
+.slowmo-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.15);
+  color: #38bdf8;
+  font-weight: 600;
+}
+
+.name-input-wrap {
+  max-width: 340px;
+  margin: 0 auto 18px;
+}
+
+/* ===== Super Udar Meters ===== */
+.super-meters-row {
+  width: 100%;
+  max-width: 880px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.super-meter-box {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  text-align: left;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.super-ready {
+  border-color: #facc15;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.28);
+}
+
+.super-meter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-h);
+  margin-bottom: 8px;
+}
+
+.super-meter-track {
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--code-bg);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.super-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease-out;
+}
+
+.super-fill-left {
+  background: linear-gradient(90deg, #0284c7, #38bdf8, #facc15);
+}
+
+.super-fill-right {
+  background: linear-gradient(90deg, #e11d48, #f43f5e, #facc15);
+}
+
+.super-ready-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #eab308;
 }
 
 .game-info {
