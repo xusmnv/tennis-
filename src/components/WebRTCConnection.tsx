@@ -1,7 +1,12 @@
 import { useEffect, useRef } from "react";
 import { database } from "../firebase";
 import { ref, onValue, push, set } from "firebase/database";
-import type { GameState } from "../utils/gameHelpers";
+import type {
+  CharacterGender,
+  GameState,
+  PlayerSide,
+  SoundEvent,
+} from "../utils/gameHelpers";
 
 // Google public STUN serverlar
 const STUN_SERVERS: RTCIceServer[] = [
@@ -10,9 +15,12 @@ const STUN_SERVERS: RTCIceServer[] = [
 ];
 
 export type GameMessage =
+  | { type: "character"; character: CharacterGender }
   | { type: "ready"; ready: boolean }
-  | { type: "paddle"; y: number }
-  | { type: "state"; state: GameState }
+  | { type: "toss"; firstServer: PlayerSide }
+  | { type: "serve"; aimBias: number }
+  | { type: "paddle"; x: number; z: number }
+  | { type: "state"; state: GameState; events: SoundEvent[] }
   | { type: "restart" };
 
 interface WebRTCConnectionProps {
@@ -63,9 +71,12 @@ export const WebRTCConnection = ({
     const seenCandidateKeys = new Set<string>();
 
     const sendOverChannel = (payload: GameMessage) => {
-      if (dc && dc.readyState === "open") {
-        dc.send(JSON.stringify(payload));
+      if (!dc || dc.readyState !== "open") return;
+      // Yuqori chastotali state paketlari kanalni to'ldirib yubormasligi uchun
+      if (payload.type === "state" && payload.events.length === 0 && dc.bufferedAmount > 32768) {
+        return;
       }
+      dc.send(JSON.stringify(payload));
     };
 
     const flushCandidates = async () => {

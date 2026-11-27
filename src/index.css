@@ -407,6 +407,165 @@ code {
   font-weight: 500;
 }
 
+/* ===== Character Select & Coin Toss ===== */
+.character-select-card,
+.coin-toss-card {
+  width: 100%;
+  max-width: 680px;
+  padding: 28px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  box-sizing: border-box;
+}
+
+.character-select-card h3,
+.coin-toss-card h3 {
+  margin: 0 0 8px;
+  color: var(--text-h);
+}
+
+.select-hint {
+  font-size: 14px;
+  color: var(--text);
+  margin-bottom: 20px;
+}
+
+.character-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.char-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 20px 16px;
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text-h);
+  cursor: pointer;
+  transition: border-color 0.2s, background 0.2s, transform 0.15s;
+}
+
+.char-card:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  transform: translateY(-2px);
+}
+
+.char-card:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.char-card-selected {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.char-emoji {
+  font-size: 40px;
+  line-height: 1;
+}
+
+.char-sub {
+  font-size: 12px;
+  color: var(--text);
+  font-family: var(--mono);
+}
+
+.char-taken {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #ef4444;
+  font-weight: 600;
+}
+
+.char-bot {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #10b981;
+  font-weight: 600;
+}
+
+.start-match-btn {
+  width: 100%;
+  max-width: 340px;
+  font-size: 16px;
+}
+
+.online-ready-row {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.ready-hint {
+  font-size: 14px;
+  color: var(--text);
+}
+
+.coin-disc {
+  font-size: 56px;
+  line-height: 1.2;
+  display: inline-block;
+  margin-bottom: 10px;
+}
+
+.coin-spinning {
+  animation: coinSpin 0.45s linear infinite;
+}
+
+@keyframes coinSpin {
+  0% {
+    transform: rotateY(0deg) scale(1);
+  }
+  50% {
+    transform: rotateY(180deg) scale(1.18);
+  }
+  100% {
+    transform: rotateY(360deg) scale(1);
+  }
+}
+
+.rules-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.serve-pill,
+.deuce-pill,
+.event-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--text-h);
+}
+
+.deuce-pill {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+  font-weight: 600;
+}
+
+.event-pill {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
 .game-info {
   position: absolute;
   bottom: 10px;
