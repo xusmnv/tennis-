@@ -1,28 +1,36 @@
-import React, { useEffect, useState } from "react";
-import { AuthProvider, useAuth } from "./context/AuthContext";
+import { useEffect, useState, type ComponentType } from "react";
+import { AuthProvider } from "./context/AuthContext";
+import { useAuth } from "./context/useAuth";
 import { LoginPage } from "./pages/LoginPage";
 import { RegisterPage } from "./pages/RegisterPage";
 import { GamePage } from "./pages/GamePage";
 import { getRoute, navigate, onRouteChange } from "./router";
 
-const routes: Record<string, React.ComponentType> = {
+const routes: Record<string, ComponentType> = {
   "/": LoginPage,
   "/login": LoginPage,
   "/register": RegisterPage,
   "/game": GamePage,
 };
 
-export const App = () => {
+const AppRoutes = () => {
   const [route, setRoute] = useState(getRoute());
+  const { user, loading } = useAuth();
 
   useEffect(() => {
-    const unsub = onRouteChange((newRoute) => {
+    return onRouteChange((newRoute) => {
       setRoute(newRoute);
     });
-    return unsub;
   }, []);
 
-  const { user, loading } = useAuth();
+  useEffect(() => {
+    if (loading) return;
+    if (user && (route === "/" || route === "/login" || route === "/register")) {
+      navigate("/game");
+    } else if (!user && route === "/game") {
+      navigate("/login");
+    }
+  }, [user, loading, route]);
 
   if (loading) {
     return (
@@ -33,13 +41,19 @@ export const App = () => {
     );
   }
 
-  const Page = routes[route] || LoginPage;
+  const Page = routes[route] || (user ? GamePage : LoginPage);
 
   return (
+    <div className="app">
+      <Page />
+    </div>
+  );
+};
+
+export const App = () => {
+  return (
     <AuthProvider>
-      <div className="app">
-        <Page />
-      </div>
+      <AppRoutes />
     </AuthProvider>
   );
 };

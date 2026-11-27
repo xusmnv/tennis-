@@ -1,6 +1,6 @@
-import { initializeApp, getApps, FirebaseApp } from "firebase/app";
-import { getAuth, Auth } from "firebase/auth";
-import { getDatabase, Reference, Database } from "firebase/database";
+import { initializeApp, getApps, type FirebaseApp } from "firebase/app";
+import { getAuth, type Auth } from "firebase/auth";
+import { getDatabase, type Database } from "firebase/database";
 
 // Firebase konfiguratsiyasi .env.local dan olinadi
 const firebaseConfig = {
@@ -14,7 +14,7 @@ const firebaseConfig = {
   measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID,
 };
 
-// Ilova faqat bir marta initialized bo'lsin
+// Ilova faqat bir marta initialize bo'lsin
 let app: FirebaseApp;
 if (getApps().length === 0) {
   app = initializeApp(firebaseConfig);
@@ -24,5 +24,4 @@ if (getApps().length === 0) {
 
 export const auth: Auth = getAuth(app);
 export const database: Database = getDatabase(app);
-export { Reference };
 export default app;

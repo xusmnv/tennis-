@@ -1,182 +1,236 @@
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useRef } from "react";
 import { database } from "../firebase";
-import {
-  ref,
-  onValue,
-  push,
-  set,
-  remove,
-  off,
-  get,
-  child,
-} from "firebase/database";
-import { useAuth } from "../context/AuthContext";
+import { ref, onValue, push, set } from "firebase/database";
+import type { GameState } from "../utils/gameHelpers";
 
 // Google public STUN serverlar
-const STUN_SERVERS = [
+const STUN_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
 ];
 
+export type GameMessage =
+  | { type: "ready"; ready: boolean }
+  | { type: "paddle"; y: number }
+  | { type: "state"; state: GameState }
+  | { type: "restart" };
+
 interface WebRTCConnectionProps {
   roomId: string;
   isInitiator: boolean;
-  onRemoteOffer: (sdp: string) => void;
-  onRemoteAnswer: (sdp: string) => void;
-  onIceCandidate: (candidate: RTCIceCandidateInit) => void;
   onConnectionStateChange: (state: RTCPeerConnectionState) => void;
-  onDataChannelMessage: (message: any) => void;
+  onDataChannelMessage: (message: GameMessage) => void;
   onDataChannelOpen: () => void;
-  sendMessage: (payload: any) => void;
+  onDataChannelClose: () => void;
+  onRegisterSend: (sendFn: ((payload: GameMessage) => void) | null) => void;
+  onError?: (message: string) => void;
 }
 
-export const WebRTCConnection: React.FC<WebRTCConnectionProps> = ({
+export const WebRTCConnection = ({
   roomId,
   isInitiator,
-  onRemoteOffer,
-  onRemoteAnswer,
-  onIceCandidate,
   onConnectionStateChange,
   onDataChannelMessage,
   onDataChannelOpen,
-  sendMessage,
-}) => {
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const dcRef = useRef<RTCDataChannel | null>(null);
-  const [localSdp, setLocalSdp] = useState<string | null>(null);
-
-  const signalingRef = ref(database, `signaling/${roomId}`);
+  onDataChannelClose,
+  onRegisterSend,
+  onError,
+}: WebRTCConnectionProps) => {
+  const onConnectionStateChangeRef = useRef(onConnectionStateChange);
+  const onDataChannelMessageRef = useRef(onDataChannelMessage);
+  const onDataChannelOpenRef = useRef(onDataChannelOpen);
+  const onDataChannelCloseRef = useRef(onDataChannelClose);
+  const onRegisterSendRef = useRef(onRegisterSend);
+  const onErrorRef = useRef(onError);
 
   useEffect(() => {
-    const configuration = { iceServers: STUN_SERVERS };
-    const pc = new RTCPeerConnection(configuration);
-    pcRef.current = pc;
+    onConnectionStateChangeRef.current = onConnectionStateChange;
+    onDataChannelMessageRef.current = onDataChannelMessage;
+    onDataChannelOpenRef.current = onDataChannelOpen;
+    onDataChannelCloseRef.current = onDataChannelClose;
+    onRegisterSendRef.current = onRegisterSend;
+    onErrorRef.current = onError;
+  });
 
-    // Ma'lumotlar kanali
-    const dc = pc.createDataChannel("game");
-    dcRef.current = dc;
+  useEffect(() => {
+    let cancelled = false;
+    const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS });
+    let dc: RTCDataChannel | null = null;
+    let remoteDescSet = false;
+    let offerHandled = false;
+    let answerHandled = false;
+    const pendingCandidates: RTCIceCandidateInit[] = [];
+    const seenCandidateKeys = new Set<string>();
 
-    dc.onopen = () => onDataChannelOpen();
-    dc.onmessage = (e) => {
-      try {
-        onDataChannelMessage(JSON.parse(e.data));
-      } catch {
-        onDataChannelMessage(e.data);
+    const sendOverChannel = (payload: GameMessage) => {
+      if (dc && dc.readyState === "open") {
+        dc.send(JSON.stringify(payload));
       }
     };
 
-    // ICE nomzollarni yuborish
-    pc.onicecandidate = (e) => {
-      if (e.candidate) {
-        onIceCandidate(e.candidate);
+    const flushCandidates = async () => {
+      while (pendingCandidates.length > 0 && !cancelled) {
+        const candidate = pendingCandidates.shift();
+        if (!candidate) continue;
+        try {
+          await pc.addIceCandidate(candidate);
+        } catch {
+          // Ignore stale ICE candidates during teardown
+        }
       }
+    };
+
+    const wireDataChannel = (channel: RTCDataChannel) => {
+      dc = channel;
+
+      const handleOpen = () => {
+        if (cancelled) return;
+        onRegisterSendRef.current(sendOverChannel);
+        onDataChannelOpenRef.current();
+      };
+
+      channel.onopen = handleOpen;
+      channel.onclose = () => {
+        if (cancelled) return;
+        onRegisterSendRef.current(null);
+        onDataChannelCloseRef.current();
+      };
+      channel.onmessage = (e) => {
+        if (cancelled) return;
+        try {
+          const parsed = JSON.parse(e.data) as GameMessage;
+          onDataChannelMessageRef.current(parsed);
+        } catch {
+          // Ignore non-JSON payloads
+        }
+      };
+
+      if (channel.readyState === "open") {
+        handleOpen();
+      }
+    };
+
+    pc.onicecandidate = (e) => {
+      if (!e.candidate || cancelled) return;
+      const candidatePath = isInitiator
+        ? "initiatorCandidates"
+        : "answererCandidates";
+      push(
+        ref(database, `signaling/${roomId}/${candidatePath}`),
+        e.candidate.toJSON()
+      ).catch(() => {});
     };
 
     pc.onconnectionstatechange = () => {
-      onConnectionStateChange(pc.connectionState);
+      if (!cancelled) {
+        onConnectionStateChangeRef.current(pc.connectionState);
+      }
     };
 
+    const remoteIcePath = isInitiator
+      ? "answererCandidates"
+      : "initiatorCandidates";
+    const remoteIceRef = ref(database, `signaling/${roomId}/${remoteIcePath}`);
+    const unsubIce = onValue(remoteIceRef, (snapshot) => {
+      snapshot.forEach((childSnap) => {
+        const key = childSnap.key;
+        const candidate = childSnap.val() as RTCIceCandidateInit | null;
+        if (!key || !candidate || seenCandidateKeys.has(key)) return;
+        seenCandidateKeys.add(key);
+
+        if (remoteDescSet) {
+          pc.addIceCandidate(candidate).catch(() => {});
+        } else {
+          pendingCandidates.push(candidate);
+        }
+      });
+    });
+
+    let unsubSignal: (() => void) | null = null;
+
     if (isInitiator) {
-      // Offer yaratish
-      pc.createOffer().then(async (offer) => {
-        await pc.setLocalDescription(offer);
-        setLocalSdp(offer.sdp!);
-        // Firebase ga offer saqlash
-        const offerRef = push(ref(database, `signaling/${roomId}/offers`));
-        await set(offerRef, {
-          sdp: offer.sdp,
-          type: offer.type,
-          from: "initiator",
-          createdAt: Date.now(),
+      const channel = pc.createDataChannel("game");
+      wireDataChannel(channel);
+
+      pc.createOffer()
+        .then(async (offer) => {
+          if (cancelled) return;
+          await pc.setLocalDescription(offer);
+          await set(ref(database, `signaling/${roomId}/offer`), {
+            sdp: offer.sdp,
+            type: offer.type,
+            createdAt: Date.now(),
+          });
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) {
+            onErrorRef.current?.(
+              err instanceof Error ? err.message : "WebRTC offer xatoligi"
+            );
+          }
         });
+
+      const answerRef = ref(database, `signaling/${roomId}/answer`);
+      unsubSignal = onValue(answerRef, async (snapshot) => {
+        const data = snapshot.val() as { sdp?: string } | null;
+        if (!data?.sdp || answerHandled || cancelled) return;
+        answerHandled = true;
+        try {
+          await pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
+          remoteDescSet = true;
+          await flushCandidates();
+        } catch (err: unknown) {
+          if (!cancelled) {
+            onErrorRef.current?.(
+              err instanceof Error ? err.message : "WebRTC answer xatoligi"
+            );
+          }
+        }
+      });
+    } else {
+      pc.ondatachannel = (event) => {
+        wireDataChannel(event.channel);
+      };
+
+      const offerRef = ref(database, `signaling/${roomId}/offer`);
+      unsubSignal = onValue(offerRef, async (snapshot) => {
+        const data = snapshot.val() as { sdp?: string } | null;
+        if (!data?.sdp || offerHandled || cancelled) return;
+        offerHandled = true;
+        try {
+          await pc.setRemoteDescription({ type: "offer", sdp: data.sdp });
+          remoteDescSet = true;
+          await flushCandidates();
+
+          const answer = await pc.createAnswer();
+          if (cancelled) return;
+          await pc.setLocalDescription(answer);
+          await set(ref(database, `signaling/${roomId}/answer`), {
+            sdp: answer.sdp,
+            type: answer.type,
+            createdAt: Date.now(),
+          });
+        } catch (err: unknown) {
+          if (!cancelled) {
+            onErrorRef.current?.(
+              err instanceof Error ? err.message : "WebRTC ulanish xatoligi"
+            );
+          }
+        }
       });
     }
 
-    // Signaling dinlash
-    const offersRef = ref(database, `signaling/${roomId}/offers`);
-    const answersRef = ref(database, `signaling/${roomId}/answers`);
-    const iceRef = ref(database, `signaling/${roomId}/ice`);
-
-    const unsubscribeOffers = onValue(offersRef, (snapshot) => {
-      snapshot.forEach((childSnap) => {
-        const data = childSnap.val();
-        if (data && data.from !== "initiator" && data.sdp) {
-          onRemoteOffer(data.sdp);
-        }
-      });
-    });
-
-    const unsubscribeAnswers = onValue(answersRef, (snapshot) => {
-      snapshot.forEach((childSnap) => {
-        const data = childSnap.val();
-        if (data && data.sdp) {
-          onRemoteAnswer(data.sdp);
-        }
-      });
-    });
-
-    const unsubscribeIce = onValue(iceRef, (snapshot) => {
-      snapshot.forEach((childSnap) => {
-        const data = childSnap.val();
-        if (data && data.candidate) {
-          onIceCandidate(data.candidate);
-        }
-      });
-    });
-
     return () => {
-      unsubscribeOffers();
-      unsubscribeAnswers();
-      unsubscribeIce();
-      dc.close();
+      cancelled = true;
+      unsubIce();
+      unsubSignal?.();
+      onRegisterSendRef.current(null);
+      dc?.close();
       pc.close();
     };
   }, [roomId, isInitiator]);
 
-  const handleRemoteSdp = useCallback(
-    async (sdp: string, type: "offer" | "answer") => {
-      const pc = pcRef.current;
-      if (!pc) return;
-
-      if (type === "offer") {
-        await pc.setRemoteDescription({ type: "offer", sdp });
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-
-        const answerRef = push(ref(database, `signaling/${roomId}/answers`));
-        await set(answerRef, {
-          sdp: answer.sdp,
-          type: answer.type,
-          from: "answerer",
-          createdAt: Date.now(),
-        });
-      } else if (type === "answer") {
-        await pc.setRemoteDescription({ type: "answer", sdp });
-      }
-    },
-    [roomId]
-  );
-
-  const addIceCandidate = useCallback(
-    async (candidate: RTCIceCandidateInit) => {
-      const pc = pcRef.current;
-      if (pc) {
-        await pc.addIceCandidate(candidate);
-      }
-    },
-    []
-  );
-
-  const sendGameMessage = useCallback(
-    (data: any) => {
-      if (dcRef.current && dcRef.current.readyState === "open") {
-        dcRef.current.send(JSON.stringify(data));
-      }
-    },
-    []
-  );
-
-  return null; // Bu komponent faqat logikani bajaradi, UI-ruxsat bermaydi
+  return null;
 };
 
 export default WebRTCConnection;

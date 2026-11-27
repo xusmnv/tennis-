@@ -1,144 +1,147 @@
-import React, { useEffect, useRef, useCallback } from "react";
+import { useEffect, useRef, type MutableRefObject } from "react";
 import {
   CANVAS_WIDTH,
   CANVAS_HEIGHT,
+  PADDLE_MARGIN,
   PADDLE_WIDTH,
   PADDLE_HEIGHT,
   BALL_SIZE,
   PADDLE_SPEED,
+  clampPaddleY,
   initialGameState,
   updateBall,
-  GameState,
+  updateBotPaddle,
+  type GameState,
 } from "../utils/gameHelpers";
+import type { GameMessage } from "./WebRTCConnection";
 
 interface TableTennisProps {
+  mode: "online" | "bot";
   player: "left" | "right";
-  opponentReady: boolean;
-  setMyPaddleY: (y: number) => void;
-  myPaddleY: number;
-  opponentPaddleY: number;
-  setGameState: (state: GameState) => void;
-  gameState: GameState;
-  sendMessage: (data: any) => void;
-  onScore: (scorer: "left" | "right") => void;
+  active: boolean;
+  resetSignal: number;
+  opponentPaddleYRef: MutableRefObject<number>;
+  remoteStateRef: MutableRefObject<GameState | null>;
+  sendMessage: (data: GameMessage) => void;
+  onScoreChange: (
+    leftScore: number,
+    rightScore: number,
+    winner: "left" | "right" | null
+  ) => void;
 }
 
-export const TableTennis: React.FC<TableTennisProps> = ({
+const drawScene = (ctx: CanvasRenderingContext2D, state: GameState) => {
+  // Stol foni
+  ctx.fillStyle = "#0f2942";
+  ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+  // Tashqi oq chiziq
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, CANVAS_WIDTH - 4, CANVAS_HEIGHT - 4);
+
+  // Markaziy to'r chizig'i
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+  ctx.lineWidth = 4;
+  ctx.setLineDash([14, 14]);
+  ctx.beginPath();
+  ctx.moveTo(CANVAS_WIDTH / 2, 0);
+  ctx.lineTo(CANVAS_WIDTH / 2, CANVAS_HEIGHT);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Ochko ko'rsatkichlari
+  ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+  ctx.font = "bold 42px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(String(state.leftScore), CANVAS_WIDTH / 4, 56);
+  ctx.fillText(String(state.rightScore), (CANVAS_WIDTH * 3) / 4, 56);
+
+  // Chap raketka
+  ctx.fillStyle = "#38bdf8";
+  ctx.beginPath();
+  ctx.roundRect(
+    PADDLE_MARGIN,
+    state.leftPaddleY,
+    PADDLE_WIDTH,
+    PADDLE_HEIGHT,
+    6
+  );
+  ctx.fill();
+
+  // O'ng raketka
+  ctx.fillStyle = "#f43f5e";
+  ctx.beginPath();
+  ctx.roundRect(
+    CANVAS_WIDTH - PADDLE_MARGIN - PADDLE_WIDTH,
+    state.rightPaddleY,
+    PADDLE_WIDTH,
+    PADDLE_HEIGHT,
+    6
+  );
+  ctx.fill();
+
+  // To'p
+  ctx.fillStyle = "#facc15";
+  ctx.beginPath();
+  ctx.arc(
+    state.ballX + BALL_SIZE / 2,
+    state.ballY + BALL_SIZE / 2,
+    BALL_SIZE / 2,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+};
+
+export const TableTennis = ({
+  mode,
   player,
-  opponentReady,
-  setMyPaddleY,
-  myPaddleY,
-  opponentPaddleY,
-  setGameState,
-  gameState,
+  active,
+  resetSignal,
+  opponentPaddleYRef,
+  remoteStateRef,
   sendMessage,
-  onScore,
-}) => {
+  onScoreChange,
+}: TableTennisProps) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const rafRef = useRef<number>(0);
-  const keysRef = useRef<{ [key: string]: boolean }>({});
+  const keysRef = useRef<Record<string, boolean>>({});
+  const myPaddleYRef = useRef((CANVAS_HEIGHT - PADDLE_HEIGHT) / 2);
+  const localStateRef = useRef<GameState>(initialGameState());
+  const lastReportedRef = useRef({
+    left: 0,
+    right: 0,
+    winner: null as "left" | "right" | null,
+  });
 
-  const draw = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    // Fon
-    ctx.fillStyle = "#1a1a2e";
-    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-
-    // Markaz chiziq
-    ctx.strokeStyle = "rgba(255,255,255,0.3)";
-    ctx.lineWidth = 4;
-    ctx.setLineDash([20, 20]);
-    ctx.beginPath();
-    ctx.moveTo(CANVAS_WIDTH / 2, 0);
-    ctx.lineTo(CANVAS_WIDTH / 2, CANVAS_HEIGHT);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Top
-    ctx.fillStyle = "#e94560";
-    ctx.beginPath();
-    ctx.arc(
-      gameState.ballX + BALL_SIZE / 2,
-      gameState.ballY + BALL_SIZE / 2,
-      BALL_SIZE / 2,
-      0,
-      Math.PI * 2
-    );
-    ctx.fill();
-
-    // Rakettalar
-    ctx.fillStyle = "#16213e";
-    // Chap raket
-    ctx.fillRect(0, gameState.leftPaddleY, PADDLE_WIDTH, PADDLE_HEIGHT);
-    // O'ng raket
-    ctx.fillRect(
-      CANVAS_WIDTH - PADDLE_WIDTH,
-      gameState.rightPaddleY,
-      PADDLE_WIDTH,
-      PADDLE_HEIGHT
-    );
-
-    // Score
-    ctx.fillStyle = "#fff";
-    ctx.font = "40px Arial";
-    ctx.textAlign = "center";
-    ctx.fillText(
-      gameState.leftScore.toString(),
-      CANVAS_WIDTH / 4,
-      60
-    );
-    ctx.fillText(
-      gameState.rightScore.toString(),
-      (CANVAS_WIDTH * 3) / 4,
-      60
-    );
-  }, [gameState]);
-
-  const gameLoop = useCallback(() => {
-    const newState = updateBall(gameState);
-    setGameState(newState);
-    draw();
-
-    if (
-      (newState.ballX < 0 || newState.ballX > CANVAS_WIDTH) &&
-      newState.ballX !== gameState.ballX
-    ) {
-      // Ball ketib ketti (score ozgarishi)
-      if (newState.leftScore > gameState.leftScore) {
-        onScore("left");
-      } else if (newState.rightScore > gameState.rightScore) {
-        onScore("right");
-      }
-    }
-
-    rafRef.current = requestAnimationFrame(gameLoop);
-  }, [gameState, setGameState, onScore]);
+  const sendMessageRef = useRef(sendMessage);
+  const onScoreChangeRef = useRef(onScoreChange);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.width = CANVAS_WIDTH;
-    canvas.height = CANVAS_HEIGHT;
-    draw();
-  }, [draw]);
+    sendMessageRef.current = sendMessage;
+    onScoreChangeRef.current = onScoreChange;
+  });
 
   useEffect(() => {
-    if (!opponentReady) return;
-    rafRef.current = requestAnimationFrame(gameLoop);
-    return () => cancelAnimationFrame(rafRef.current);
-  }, [opponentReady, gameLoop]);
+    const fresh = initialGameState();
+    localStateRef.current = fresh;
+    remoteStateRef.current = null;
+    myPaddleYRef.current = (CANVAS_HEIGHT - PADDLE_HEIGHT) / 2;
+    lastReportedRef.current = { left: 0, right: 0, winner: null };
+    onScoreChangeRef.current(0, 0, null);
+  }, [resetSignal, remoteStateRef]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "ArrowUp" || e.code === "ArrowDown") {
+        e.preventDefault();
+      }
       keysRef.current[e.code] = true;
     };
     const handleKeyUp = (e: KeyboardEvent) => {
       keysRef.current[e.code] = false;
     };
+
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
     return () => {
@@ -148,51 +151,125 @@ export const TableTennis: React.FC<TableTennisProps> = ({
   }, []);
 
   useEffect(() => {
-    // Har bir frame-da tugmalarni tekshirib raketni harakatlantiramiz
-    const handleInput = () => {
-      let newY = myPaddleY;
-      if (player === "left") {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.width = CANVAS_WIDTH;
+    canvas.height = CANVAS_HEIGHT;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    let rafId = 0;
+
+    const tick = () => {
+      if (active) {
+        // O'z raketkamizni klaviatura yordamida boshqarish
+        let nextPaddleY = myPaddleYRef.current;
         if (keysRef.current["ArrowUp"] || keysRef.current["KeyW"]) {
-          newY -= PADDLE_SPEED;
+          nextPaddleY -= PADDLE_SPEED;
         }
         if (keysRef.current["ArrowDown"] || keysRef.current["KeyS"]) {
-          newY += PADDLE_SPEED;
+          nextPaddleY += PADDLE_SPEED;
         }
-      } else {
-        if (keysRef.current["ArrowUp"] || keysRef.current["KeyW"]) {
-          newY -= PADDLE_SPEED;
-        }
-        if (keysRef.current["ArrowDown"] || keysRef.current["KeyS"]) {
-          newY += PADDLE_SPEED;
+        nextPaddleY = clampPaddleY(nextPaddleY);
+
+        if (nextPaddleY !== myPaddleYRef.current) {
+          myPaddleYRef.current = nextPaddleY;
+          if (mode === "online") {
+            sendMessageRef.current({ type: "paddle", y: nextPaddleY });
+          }
         }
       }
 
-      // Chegaralash
-      newY = Math.max(0, Math.min(CANVAS_HEIGHT - PADDLE_HEIGHT, newY));
+      let currentState = localStateRef.current;
 
-      if (newY !== myPaddleY) {
-        setMyPaddleY(newY);
-        sendMessage({ type: "paddle", y: newY, player });
+      if (mode === "online" && player === "right") {
+        // O'ng o'yinchi: hostdan kelgan holatni o'z raketkamiz bilan birlashtirib chizamiz
+        const base = remoteStateRef.current ?? currentState;
+        currentState = {
+          ...base,
+          rightPaddleY: myPaddleYRef.current,
+        };
+        localStateRef.current = currentState;
+      } else if (active) {
+        const rightY =
+          mode === "bot"
+            ? updateBotPaddle(currentState)
+            : opponentPaddleYRef.current;
+
+        const updated = updateBall({
+          ...currentState,
+          leftPaddleY: myPaddleYRef.current,
+          rightPaddleY: rightY,
+        });
+        localStateRef.current = updated;
+        currentState = updated;
+
+        if (mode === "online") {
+          sendMessageRef.current({ type: "state", state: updated });
+        }
       }
+
+      const prev = lastReportedRef.current;
+      if (
+        prev.left !== currentState.leftScore ||
+        prev.right !== currentState.rightScore ||
+        prev.winner !== currentState.winner
+      ) {
+        lastReportedRef.current = {
+          left: currentState.leftScore,
+          right: currentState.rightScore,
+          winner: currentState.winner,
+        };
+        onScoreChangeRef.current(
+          currentState.leftScore,
+          currentState.rightScore,
+          currentState.winner
+        );
+      }
+
+      drawScene(ctx, currentState);
+      rafId = requestAnimationFrame(tick);
     };
 
-    const inputInterval = setInterval(handleInput, 16); // ~60fps
-    return () => clearInterval(inputInterval);
-  }, [myPaddleY, player, sendMessage]);
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [active, mode, player, opponentPaddleYRef, remoteStateRef]);
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!active) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const scaleY = CANVAS_HEIGHT / rect.height;
+    const pointerY = (e.clientY - rect.top) * scaleY - PADDLE_HEIGHT / 2;
+    const clamped = clampPaddleY(pointerY);
+
+    if (clamped !== myPaddleYRef.current) {
+      myPaddleYRef.current = clamped;
+      if (mode === "online") {
+        sendMessageRef.current({ type: "paddle", y: clamped });
+      }
+    }
+  };
 
   return (
     <div className="game-container">
-      <canvas ref={canvasRef} className="game-canvas" />
+      <canvas
+        ref={canvasRef}
+        className="game-canvas"
+        onPointerMove={handlePointerMove}
+      />
       <div className="game-info">
-        <div>Siz: {player === "left" ? "Chap" : "O'ng"}</div>
         <div>
-          {opponentReady ? "Dosh tengda" : "Dosh kutilmoqda..."}
+          Siz:{" "}
+          {mode === "bot"
+            ? "Chap (Botga qarshi)"
+            : player === "left"
+              ? "Chap"
+              : "O'ng"}
         </div>
+        <div>Boshqaruv: W/S, ↑/↓ yoki sichqoncha</div>
       </div>
     </div>
   );
-};
-
-TableTennis.defaultProps = {
-  opponentReady: false,
 };

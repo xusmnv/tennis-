@@ -1,7 +1,9 @@
-let currentRoute = "/";
+let currentRoute =
+  typeof window !== "undefined" ? window.location.pathname || "/" : "/";
 const listeners: Array<(route: string) => void> = [];
 
 export const navigate = (route: string) => {
+  if (route === currentRoute) return;
   currentRoute = route;
   history.pushState(null, "", route);
   listeners.forEach((cb) => cb(route));
@@ -17,7 +19,9 @@ export const onRouteChange = (cb: (route: string) => void) => {
   };
 };
 
-window.addEventListener("popstate", () => {
-  currentRoute = window.location.pathname;
-  listeners.forEach((cb) => cb(currentRoute));
-});
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    currentRoute = window.location.pathname || "/";
+    listeners.forEach((cb) => cb(currentRoute));
+  });
+}
