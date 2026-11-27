@@ -64,6 +64,8 @@ interface TableTennis3DProps {
   } | null>;
   sendMessage: (data: GameMessage) => void;
   onHudUpdate: (hud: HudSnapshot) => void;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 const gltfLoader = new GLTFLoader();
@@ -197,6 +199,8 @@ export const TableTennis3D = ({
   remoteStateRef,
   sendMessage,
   onHudUpdate,
+  isFullscreen = false,
+  onToggleFullscreen,
 }: TableTennis3DProps) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const keysRef = useRef<Record<string, boolean>>({});
@@ -572,6 +576,11 @@ export const TableTennis3D = ({
       renderer.setSize(w, h);
     };
     window.addEventListener("resize", handleResize);
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => handleResize())
+        : null;
+    resizeObserver?.observe(container);
 
     // 60 FPS fizika, slow-motion orbit kamera va render sikli
     let rafId = 0;
@@ -973,6 +982,7 @@ export const TableTennis3D = ({
       disposed = true;
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", handleResize);
+      resizeObserver?.disconnect();
       renderer.domElement.removeEventListener("pointermove", handlePointerMove);
       renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
       floor.geometry.dispose();
@@ -1002,6 +1012,16 @@ export const TableTennis3D = ({
       onContextMenu={(e) => e.preventDefault()}
     >
       <div ref={mountRef} className="game-canvas-3d" />
+      {onToggleFullscreen && (
+        <button
+          type="button"
+          className="btn-fullscreen-overlay"
+          onClick={onToggleFullscreen}
+          title={isFullscreen ? "Oddiy ekranga qaytish (Esc)" : "To'liq ekran"}
+        >
+          {isFullscreen ? "✕ Oddiy ekran" : "⛶ To'liq ekran"}
+        </button>
+      )}
       <div className="game-info">
         <div>
           <strong>{leftName}</strong> vs <strong>{rightName}</strong>

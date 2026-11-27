@@ -67,6 +67,8 @@ export const GamePage = () => {
   const [player, setPlayer] = useState<PlayerSide>("left");
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("firstPerson");
   const [muted, setMuted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const gameStageRef = useRef<HTMLDivElement>(null);
 
   const [hud, setHud] = useState<HudSnapshot>({
     leftScore: 0,
@@ -127,6 +129,30 @@ export const GamePage = () => {
   }, []);
 
   useEffect(() => clearTossTimers, [clearTossTimers]);
+
+  useEffect(() => {
+    const syncFullscreen = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+    };
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const target = gameStageRef.current;
+    if (!target) return;
+    try {
+      if (!document.fullscreenElement) {
+        await target.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Brauzer ruxsat bermasa jimgina o'tkazib yuborish
+    }
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -609,7 +635,12 @@ export const GamePage = () => {
             )}
 
             {tossPhase === "playing" && (
-              <>
+              <div
+                ref={gameStageRef}
+                className={
+                  isFullscreen ? "game-stage game-stage-fullscreen" : "game-stage"
+                }
+              >
                 <div
                   className="camera-switcher"
                   role="group"
@@ -657,6 +688,24 @@ export const GamePage = () => {
                   >
                     🔝 Yuqori 3D
                   </button>
+                  <button
+                    type="button"
+                    className={
+                      isFullscreen ? "btn-cam btn-cam-active" : "btn-cam"
+                    }
+                    onClick={toggleFullscreen}
+                  >
+                    {isFullscreen ? "✕ Oddiy ekran" : "⛶ To'liq ekran"}
+                  </button>
+                  {isFullscreen && hud.winner && (
+                    <button
+                      type="button"
+                      onClick={handleRestart}
+                      className="btn-ready"
+                    >
+                      Qayta o&apos;ynash (Qur&apos;a)
+                    </button>
+                  )}
                 </div>
 
                 {winnerName && (
@@ -705,6 +754,8 @@ export const GamePage = () => {
                   remoteStateRef={remoteStateRef}
                   sendMessage={sendGameMessage}
                   onHudUpdate={setHud}
+                  isFullscreen={isFullscreen}
+                  onToggleFullscreen={toggleFullscreen}
                 />
 
                 {/* Pastki Super Udar ko'rsatkichlari */}
@@ -765,7 +816,7 @@ export const GamePage = () => {
                     <strong>{rightName}:</strong> {hud.rightScore}
                   </div>
                 </div>
-              </>
+              </div>
             )}
           </div>
         ) : (
