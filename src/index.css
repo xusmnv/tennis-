@@ -387,6 +387,24 @@ code {
   aspect-ratio: auto;
 }
 
+.viewport-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 880px;
+  display: flex;
+  justify-content: center;
+}
+
+.game-stage-fullscreen .viewport-wrap {
+  max-width: 100%;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.game-stage-fullscreen .viewport-wrap .game-container {
+  height: 100%;
+}
+
 .game-stage-fullscreen .scores {
   color: #f8fafc;
   margin-top: 0;
@@ -752,6 +770,113 @@ code {
   margin-top: 8px;
   font-size: 13px;
   color: var(--text);
+}
+
+/* ===== Pointer Lock Hint & Pause / Settings Modal ===== */
+.lock-hint-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lock-hint-pill:hover {
+  background: rgba(16, 185, 129, 0.25);
+}
+
+.pause-notice-toast {
+  padding: 8px 16px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #f59e0b;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pause-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  background: rgba(9, 17, 31, 0.82);
+  backdrop-filter: blur(6px);
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.pause-modal-card {
+  width: 100%;
+  max-width: 440px;
+  padding: 24px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.pause-modal-card h3 {
+  margin: 0 0 6px;
+  color: var(--text-h);
+}
+
+.pause-sub {
+  font-size: 13px;
+  color: var(--text);
+  margin-bottom: 14px;
+}
+
+.pause-countdown-badge {
+  display: inline-block;
+  padding: 8px 20px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  color: #ef4444;
+  font-size: 22px;
+  font-weight: 800;
+  margin-bottom: 16px;
+}
+
+.settings-group {
+  margin-bottom: 16px;
+  text-align: left;
+}
+
+.settings-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-h);
+  margin-bottom: 8px;
+}
+
+.settings-cam-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.settings-slider {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.pause-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 18px;
 }
 
 .game-info {

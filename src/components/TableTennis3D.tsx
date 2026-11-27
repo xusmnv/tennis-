@@ -52,6 +52,8 @@ interface TableTennis3DProps {
   leftName: string;
   rightName: string;
   active: boolean;
+  paused: boolean;
+  mouseSensitivity: number;
   resetSignal: number;
   cameraPreset: CameraPreset;
   opponentPaddleRef: MutableRefObject<{ x: number; z: number }>;
@@ -66,7 +68,23 @@ interface TableTennis3DProps {
   onHudUpdate: (hud: HudSnapshot) => void;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  onPointerLockChange?: (locked: boolean) => void;
+  onEscapeAction?: () => void;
+  onRegisterLockFn?: (lockFn: (() => void) | null) => void;
 }
+
+interface BurstParticle {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+}
+
+const TRAIL_COUNT = 12;
+const PARTICLE_COUNT = 24;
 
 const gltfLoader = new GLTFLoader();
 const modelCache = new Map<string, Promise<THREE.Object3D>>();
@@ -191,6 +209,8 @@ export const TableTennis3D = ({
   leftName,
   rightName,
   active,
+  paused,
+  mouseSensitivity,
   resetSignal,
   cameraPreset,
   opponentPaddleRef,
@@ -201,6 +221,9 @@ export const TableTennis3D = ({
   onHudUpdate,
   isFullscreen = false,
   onToggleFullscreen,
+  onPointerLockChange,
+  onEscapeAction,
+  onRegisterLockFn,
 }: TableTennis3DProps) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const keysRef = useRef<Record<string, boolean>>({});
@@ -214,27 +237,46 @@ export const TableTennis3D = ({
     timer: 0,
     kind: "power",
   });
+  const isPointerLockedRef = useRef(false);
+  const lastEscTimeRef = useRef(0);
 
   const [assetsLoaded, setAssetsLoaded] = useState(0);
   const [fps, setFps] = useState(60);
 
   const activeRef = useRef(active);
+  const pausedRef = useRef(paused);
   const modeRef = useRef(mode);
   const botDifficultyRef = useRef(botDifficulty);
   const playerRef = useRef(player);
   const cameraPresetRef = useRef(cameraPreset);
+  const sensitivityRef = useRef(mouseSensitivity);
   const sendMessageRef = useRef(sendMessage);
   const onHudUpdateRef = useRef(onHudUpdate);
+  const onPointerLockChangeRef = useRef(onPointerLockChange);
+  const onEscapeActionRef = useRef(onEscapeAction);
+  const onRegisterLockFnRef = useRef(onRegisterLockFn);
 
   useEffect(() => {
     activeRef.current = active;
+    pausedRef.current = paused;
     modeRef.current = mode;
     botDifficultyRef.current = botDifficulty;
     playerRef.current = player;
     cameraPresetRef.current = cameraPreset;
+    sensitivityRef.current = mouseSensitivity;
     sendMessageRef.current = sendMessage;
     onHudUpdateRef.current = onHudUpdate;
+    onPointerLockChangeRef.current = onPointerLockChange;
+    onEscapeActionRef.current = onEscapeAction;
+    onRegisterLockFnRef.current = onRegisterLockFn;
   });
+
+  // Pauza yoqilganda sichqoncha qulfini avtomatik ochish (kursorni chiqarish)
+  useEffect(() => {
+    if (paused && document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  }, [paused]);
 
   useEffect(() => {
     const fresh = initialGameState(firstServer);
@@ -270,6 +312,13 @@ export const TableTennis3D = ({
       ) {
         e.preventDefault();
       }
+      if (e.code === "Escape") {
+        const now = performance.now();
+        if (now - lastEscTimeRef.current > 120) {
+          lastEscTimeRef.current = now;
+          onEscapeActionRef.current?.();
+        }
+      }
       keysRef.current[e.code] = true;
     };
 
@@ -294,7 +343,7 @@ export const TableTennis3D = ({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x09111f);
-    scene.fog = new THREE.FogExp2(0x09111f, 0.042);
+    scene.fog = new THREE.FogExp2(0x09111f, 0.04);
 
     const camera = new THREE.PerspectiveCamera(50, width / height, 0.08, 60);
     camera.position.set(0, 2.1, 3.3);
@@ -342,17 +391,32 @@ export const TableTennis3D = ({
     floor.receiveShadow = true;
     scene.add(floor);
 
-    // Stol modeli (ping-pong-table.glb)
+    // Stol modeli
     const tableSlot = new THREE.Group();
     tableSlot.add(createFallbackTable());
     scene.add(tableSlot);
 
-    // To'p va Super Udar aura effekti
+    // To'r chaqnashi (to'rga tekkanda)
+    const netFlashMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+    });
+    const netFlashMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(NET_HALF_WIDTH * 2, NET_TOP_Y - TABLE_SURFACE_Y),
+      netFlashMat
+    );
+    netFlashMesh.rotation.y = Math.PI / 2;
+    netFlashMesh.position.set(0, (TABLE_SURFACE_Y + NET_TOP_Y) / 2, 0);
+    scene.add(netFlashMesh);
+
+    // To'p va Super Udar aura
     const ballMat = new THREE.MeshStandardMaterial({
       color: 0xfacc15,
       emissive: 0x713f12,
       emissiveIntensity: 0.28,
-      roughness: 0.25,
+      roughness: 0.22,
     });
     const ballMesh = new THREE.Mesh(
       new THREE.SphereGeometry(BALL_RADIUS, 18, 18),
@@ -367,10 +431,82 @@ export const TableTennis3D = ({
       opacity: 0,
     });
     const superHalo = new THREE.Mesh(
-      new THREE.SphereGeometry(BALL_RADIUS * 1.9, 14, 14),
+      new THREE.SphereGeometry(BALL_RADIUS * 2.0, 14, 14),
       superHaloMat
     );
     scene.add(superHalo);
+
+    // To'p harakat izi (motion trail) - oldindan ajratilgan pool
+    const trailGeo = new THREE.SphereGeometry(BALL_RADIUS * 0.85, 10, 10);
+    const trailMeshes: Array<{
+      mesh: THREE.Mesh;
+      mat: THREE.MeshBasicMaterial;
+    }> = [];
+    const trailPositions: THREE.Vector3[] = [];
+    for (let i = 0; i < TRAIL_COUNT; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0,
+      });
+      const mesh = new THREE.Mesh(trailGeo, mat);
+      mesh.visible = false;
+      scene.add(mesh);
+      trailMeshes.push({ mesh, mat });
+      trailPositions.push(new THREE.Vector3(0, TABLE_SURFACE_Y + 0.2, 0));
+    }
+
+    // Zarba va sakrash uchqunlari (burst particles pool)
+    const particleGeo = new THREE.SphereGeometry(0.011, 6, 6);
+    const particles: BurstParticle[] = [];
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+      });
+      const mesh = new THREE.Mesh(particleGeo, mat);
+      mesh.visible = false;
+      scene.add(mesh);
+      particles.push({
+        mesh,
+        mat,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 0.35,
+      });
+    }
+
+    const spawnBurst = (
+      x: number,
+      y: number,
+      z: number,
+      colorHex: number,
+      count: number,
+      speedScale: number
+    ) => {
+      let spawned = 0;
+      for (let i = 0; i < particles.length && spawned < count; i++) {
+        const p = particles[i];
+        if (p.life > 0) continue;
+        const theta = Math.random() * Math.PI * 2;
+        const up = 0.3 + Math.random() * 1.1;
+        const spd = (0.45 + Math.random() * 0.85) * speedScale;
+        p.mesh.position.set(x, y, z);
+        p.vx = Math.cos(theta) * spd;
+        p.vy = up * spd * 0.7;
+        p.vz = Math.sin(theta) * spd;
+        p.maxLife = 0.24 + Math.random() * 0.16;
+        p.life = p.maxLife;
+        p.mat.color.setHex(colorHex);
+        p.mat.opacity = 0.95;
+        p.mesh.scale.setScalar(1);
+        p.mesh.visible = true;
+        spawned += 1;
+      }
+    };
 
     const ballShadow = new THREE.Mesh(
       new THREE.CircleGeometry(BALL_RADIUS * 1.25, 16),
@@ -391,7 +527,7 @@ export const TableTennis3D = ({
       side: THREE.DoubleSide,
     });
     const bounceRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.025, 0.045, 24),
+      new THREE.RingGeometry(0.022, 0.042, 24),
       bounceRingMat
     );
     bounceRing.rotation.x = -Math.PI / 2;
@@ -409,10 +545,10 @@ export const TableTennis3D = ({
     const leftRingMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.75,
     });
     const leftRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.085, 0.006, 8, 24),
+      new THREE.TorusGeometry(0.088, 0.006, 8, 24),
       leftRingMat
     );
     leftRing.rotation.y = Math.PI / 2;
@@ -421,10 +557,10 @@ export const TableTennis3D = ({
     const rightRingMat = new THREE.MeshBasicMaterial({
       color: 0xf43f5e,
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.75,
     });
     const rightRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.085, 0.006, 8, 24),
+      new THREE.TorusGeometry(0.088, 0.006, 8, 24),
       rightRingMat
     );
     rightRing.rotation.y = Math.PI / 2;
@@ -435,7 +571,7 @@ export const TableTennis3D = ({
     scene.add(leftRacketAnchor);
     scene.add(rightRacketAnchor);
 
-    // Faqat stol va raketka GLB larni yuklaymiz -> maksimal FPS
+    // GLB modellarni yuklash
     let disposed = false;
     let loadedCounter = 0;
     const markLoaded = () => {
@@ -465,14 +601,88 @@ export const TableTennis3D = ({
       })
       .catch(() => {});
 
-    // Sichqoncha harakati va Chap / O'ng tugma / Space + Click boshqaruvi
+    // Pointer Lock boshqaruvi (sichqoncha kursori o'yin vaqtida halaqit bermasligi uchun)
+    const lockPointer = () => {
+      if (pausedRef.current || !activeRef.current) return;
+      const el = renderer.domElement;
+      if (document.pointerLockElement === el) return;
+      try {
+        const res = el.requestPointerLock?.() as unknown as
+          | Promise<void>
+          | undefined;
+        if (res && typeof res.catch === "function") {
+          res.catch(() => {});
+        }
+      } catch {
+        // Ignore browser pointer lock denial
+      }
+    };
+
+    onRegisterLockFnRef.current?.(lockPointer);
+
+    const handlePointerLockChange = () => {
+      const nowLocked = document.pointerLockElement === renderer.domElement;
+      const wasLocked = isPointerLockedRef.current;
+      isPointerLockedRef.current = nowLocked;
+      onPointerLockChangeRef.current?.(nowLocked);
+
+      if (wasLocked && !nowLocked && !pausedRef.current) {
+        const now = performance.now();
+        if (now - lastEscTimeRef.current > 120) {
+          lastEscTimeRef.current = now;
+          onEscapeActionRef.current?.();
+        }
+      }
+    };
+    document.addEventListener("pointerlockchange", handlePointerLockChange);
+
+    // Sichqoncha harakati (Pointer Lock + Raycast fallback)
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
-    const tablePlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -TABLE_SURFACE_Y);
+    const tablePlane = new THREE.Plane(
+      new THREE.Vector3(0, 1, 0),
+      -TABLE_SURFACE_Y
+    );
     const intersectPt = new THREE.Vector3();
 
     const handlePointerMove = (e: PointerEvent) => {
-      if (!activeRef.current) return;
+      if (!activeRef.current || pausedRef.current) return;
+
+      const sens = sensitivityRef.current;
+      const preset = cameraPresetRef.current;
+      const mySide = playerRef.current;
+      const isOnline = modeRef.current === "online";
+
+      if (document.pointerLockElement === renderer.domElement) {
+        if (Math.abs(e.movementX) > 250 || Math.abs(e.movementY) > 250) return;
+        let dz = 0;
+        let dx = 0;
+        const factor = 0.0028 * sens;
+
+        if (preset === "firstPerson" || preset === "player") {
+          const sign = mySide === "right" && isOnline ? -1 : 1;
+          dz = e.movementX * factor * sign;
+          dx = -e.movementY * factor * 0.8 * sign;
+        } else {
+          dx = e.movementX * factor;
+          dz = e.movementY * factor;
+        }
+
+        const nextZ = clampPaddleZ(myPaddleRef.current.z + dz);
+        const nextX = clampPaddleX(myPaddleRef.current.x + dx, mySide);
+        if (
+          Math.abs(nextZ - myPaddleRef.current.z) > 0.001 ||
+          Math.abs(nextX - myPaddleRef.current.x) > 0.001
+        ) {
+          myPaddleRef.current = { x: nextX, z: nextZ };
+          if (isOnline) {
+            sendMessageRef.current({ type: "paddle", x: nextX, z: nextZ });
+          }
+        }
+        return;
+      }
+
+      // Pointer Lock yoqilmagan bo'lsa ham oddiy sichqoncha bilan ishlaydi
       const rect = renderer.domElement.getBoundingClientRect();
       pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -482,8 +692,8 @@ export const TableTennis3D = ({
       let nextX: number | null = null;
 
       if (raycaster.ray.intersectPlane(tablePlane, intersectPt)) {
-        nextZ = intersectPt.z;
-        const sideSign = playerRef.current === "left" ? -1 : 1;
+        nextZ = intersectPt.z * Math.min(1.5, Math.max(0.6, sens));
+        const sideSign = mySide === "left" ? -1 : 1;
         const clampedDepth = Math.max(
           1.18,
           Math.min(1.62, Math.abs(intersectPt.x))
@@ -491,33 +701,23 @@ export const TableTennis3D = ({
         if (sideSign * intersectPt.x > 0.8) {
           nextX = sideSign * clampedDepth;
         }
-      } else if (
-        cameraPresetRef.current === "firstPerson" ||
-        cameraPresetRef.current === "player"
-      ) {
-        const sign =
-          modeRef.current === "online" && playerRef.current === "right" ? -1 : 1;
-        nextZ = pointerNdc.x * 0.96 * sign;
+      } else if (preset === "firstPerson" || preset === "player") {
+        const sign = isOnline && mySide === "right" ? -1 : 1;
+        nextZ = pointerNdc.x * 0.96 * sign * Math.min(1.5, Math.max(0.6, sens));
       }
 
       if (nextZ !== null) {
         const clampedZ = clampPaddleZ(nextZ);
         const clampedX =
-          nextX !== null
-            ? clampPaddleX(nextX, playerRef.current)
-            : myPaddleRef.current.x;
+          nextX !== null ? clampPaddleX(nextX, mySide) : myPaddleRef.current.x;
 
         if (
           Math.abs(clampedZ - myPaddleRef.current.z) > 0.002 ||
           Math.abs(clampedX - myPaddleRef.current.x) > 0.002
         ) {
           myPaddleRef.current = { x: clampedX, z: clampedZ };
-          if (modeRef.current === "online") {
-            sendMessageRef.current({
-              type: "paddle",
-              x: clampedX,
-              z: clampedZ,
-            });
+          if (isOnline) {
+            sendMessageRef.current({ type: "paddle", x: clampedX, z: clampedZ });
           }
         }
       }
@@ -525,12 +725,14 @@ export const TableTennis3D = ({
 
     const handlePointerDown = (e: PointerEvent) => {
       soundEngine.unlock();
-      if (!activeRef.current) return;
+      if (!activeRef.current || pausedRef.current) return;
+
+      // O'yin maydoniga bosilganda sichqonchani qulflash
+      lockPointer();
+
       const cur = localStateRef.current;
       if (cur.phase === "point_over" || cur.winner) return;
 
-      // Chap sichqoncha = "power" (udar), O'ng sichqoncha = "soft" (astagina qaytarish)
-      // Space bosib turilgan holda bosilsa = "super" (100% bo'lsa)
       const baseKind: SwingKind = e.button === 2 ? "soft" : "power";
       const myMeter =
         playerRef.current === "left" ? cur.leftSuper : cur.rightSuper;
@@ -551,7 +753,6 @@ export const TableTennis3D = ({
         return;
       }
 
-      // Rally paytida zarba berish (hech nima bosilmasa to'p o'tib ketadi!)
       localVisualSwingRef.current = { timer: 0.24, kind: swingKind };
       if (modeRef.current === "online" && playerRef.current === "right") {
         sendMessageRef.current({ type: "swing", kind: swingKind });
@@ -582,7 +783,7 @@ export const TableTennis3D = ({
         : null;
     resizeObserver?.observe(container);
 
-    // 60 FPS fizika, slow-motion orbit kamera va render sikli
+    // 60 FPS fizika, super VFX, slow-motion orbit kamera va render sikli
     let rafId = 0;
     let lastTime = performance.now();
     let fpsFrames = 0;
@@ -590,11 +791,16 @@ export const TableTennis3D = ({
     let leftHitImpulse = 0;
     let rightHitImpulse = 0;
     let bounceRingAlpha = 0;
+    let netFlashAlpha = 0;
+    let shakeIntensity = 0;
     let prevLeftZ = 0;
     let prevRightZ = 0;
     let lastHudKey = "";
     let prevWinner: PlayerSide | null = null;
+    let prevMySuper = 0;
     let orbitAngle = 0.6;
+    let trailIndex = 0;
+    let trailTimer = 0;
 
     const targetCamPos = new THREE.Vector3(0, 2.1, 3.3);
     const targetLookAt = new THREE.Vector3(0, 0.78, 0);
@@ -604,29 +810,42 @@ export const TableTennis3D = ({
       for (const ev of events) {
         if (ev === "paddle_left_power") {
           leftHitImpulse = 1;
+          shakeIntensity = Math.max(shakeIntensity, 0.015);
           soundEngine.playPaddleHit("power");
+          spawnBurst(state.ballX, state.ballY, state.ballZ, 0x38bdf8, 8, 1.4);
         } else if (ev === "paddle_left_soft") {
           leftHitImpulse = 0.55;
           soundEngine.playPaddleHit("soft");
+          spawnBurst(state.ballX, state.ballY, state.ballZ, 0xe0f2fe, 4, 0.7);
         } else if (ev === "paddle_left_super") {
-          leftHitImpulse = 1.45;
+          leftHitImpulse = 1.5;
+          shakeIntensity = 0.058;
           soundEngine.playPaddleHit("super");
+          spawnBurst(state.ballX, state.ballY, state.ballZ, 0xf97316, 18, 2.4);
         } else if (ev === "paddle_right_power") {
           rightHitImpulse = 1;
+          shakeIntensity = Math.max(shakeIntensity, 0.015);
           soundEngine.playPaddleHit("power");
+          spawnBurst(state.ballX, state.ballY, state.ballZ, 0xf43f5e, 8, 1.4);
         } else if (ev === "paddle_right_soft") {
           rightHitImpulse = 0.55;
           soundEngine.playPaddleHit("soft");
+          spawnBurst(state.ballX, state.ballY, state.ballZ, 0xffe4e6, 4, 0.7);
         } else if (ev === "paddle_right_super") {
-          rightHitImpulse = 1.45;
+          rightHitImpulse = 1.5;
+          shakeIntensity = 0.058;
           soundEngine.playPaddleHit("super");
+          spawnBurst(state.ballX, state.ballY, state.ballZ, 0xf97316, 18, 2.4);
         } else if (ev === "table_bounce") {
           soundEngine.playTableBounce(1);
           bounceRing.position.set(state.ballX, TABLE_SURFACE_Y + 0.004, state.ballZ);
-          bounceRingAlpha = 0.85;
+          bounceRingAlpha = 0.9;
           bounceRing.scale.setScalar(1);
+          spawnBurst(state.ballX, TABLE_SURFACE_Y + 0.02, state.ballZ, 0xfef08a, 5, 0.8);
         } else if (ev === "net_hit") {
           soundEngine.playNetHit();
+          netFlashAlpha = 0.75;
+          spawnBurst(0, state.ballY, state.ballZ, 0x94a3b8, 6, 0.9);
         } else if (ev === "point_left") {
           soundEngine.playPoint(playerRef.current === "left");
         } else if (ev === "point_right") {
@@ -646,44 +865,54 @@ export const TableTennis3D = ({
         fpsClock = now;
       }
 
-      localVisualSwingRef.current.timer = Math.max(
-        0,
-        localVisualSwingRef.current.timer - dt
-      );
-
+      const isPaused = pausedRef.current;
       const isOnline = modeRef.current === "online";
       const mySide = playerRef.current;
       const isPlaying = activeRef.current;
       const preset = cameraPresetRef.current;
 
-      if (isPlaying && localStateRef.current.phase !== "point_over") {
-        let dz = 0;
-        let dx = 0;
-        const speed = PADDLE_MOVE_SPEED * dt;
+      if (!isPaused) {
+        localVisualSwingRef.current.timer = Math.max(
+          0,
+          localVisualSwingRef.current.timer - dt
+        );
 
-        if (preset === "firstPerson" || preset === "player") {
-          const sign = mySide === "right" && isOnline ? -1 : 1;
-          if (keysRef.current["ArrowLeft"] || keysRef.current["KeyA"]) dz -= speed * sign;
-          if (keysRef.current["ArrowRight"] || keysRef.current["KeyD"]) dz += speed * sign;
-          if (keysRef.current["ArrowUp"] || keysRef.current["KeyW"]) dx += speed * sign;
-          if (keysRef.current["ArrowDown"] || keysRef.current["KeyS"]) dx -= speed * sign;
-        } else {
-          if (keysRef.current["ArrowUp"] || keysRef.current["KeyW"]) dz -= speed;
-          if (keysRef.current["ArrowDown"] || keysRef.current["KeyS"]) dz += speed;
-          if (keysRef.current["ArrowLeft"] || keysRef.current["KeyA"]) dx -= speed;
-          if (keysRef.current["ArrowRight"] || keysRef.current["KeyD"]) dx += speed;
-        }
+        if (isPlaying && localStateRef.current.phase !== "point_over") {
+          let dz = 0;
+          let dx = 0;
+          const speed = PADDLE_MOVE_SPEED * dt;
 
-        if (dz !== 0 || dx !== 0) {
-          const nextZ = clampPaddleZ(myPaddleRef.current.z + dz);
-          const nextX = clampPaddleX(myPaddleRef.current.x + dx, mySide);
-          myPaddleRef.current = { x: nextX, z: nextZ };
-          if (isOnline) {
-            sendMessageRef.current({
-              type: "paddle",
-              x: nextX,
-              z: nextZ,
-            });
+          if (preset === "firstPerson" || preset === "player") {
+            const sign = mySide === "right" && isOnline ? -1 : 1;
+            if (keysRef.current["ArrowLeft"] || keysRef.current["KeyA"])
+              dz -= speed * sign;
+            if (keysRef.current["ArrowRight"] || keysRef.current["KeyD"])
+              dz += speed * sign;
+            if (keysRef.current["ArrowUp"] || keysRef.current["KeyW"])
+              dx += speed * sign;
+            if (keysRef.current["ArrowDown"] || keysRef.current["KeyS"])
+              dx -= speed * sign;
+          } else {
+            if (keysRef.current["ArrowUp"] || keysRef.current["KeyW"]) dz -= speed;
+            if (keysRef.current["ArrowDown"] || keysRef.current["KeyS"])
+              dz += speed;
+            if (keysRef.current["ArrowLeft"] || keysRef.current["KeyA"])
+              dx -= speed;
+            if (keysRef.current["ArrowRight"] || keysRef.current["KeyD"])
+              dx += speed;
+          }
+
+          if (dz !== 0 || dx !== 0) {
+            const nextZ = clampPaddleZ(myPaddleRef.current.z + dz);
+            const nextX = clampPaddleX(myPaddleRef.current.x + dx, mySide);
+            myPaddleRef.current = { x: nextX, z: nextZ };
+            if (isOnline) {
+              sendMessageRef.current({
+                type: "paddle",
+                x: nextX,
+                z: nextZ,
+              });
+            }
           }
         }
       }
@@ -704,7 +933,7 @@ export const TableTennis3D = ({
           };
           localStateRef.current = currentState;
         }
-      } else if (isPlaying || currentState.phase === "point_over") {
+      } else if (!isPaused && (isPlaying || currentState.phase === "point_over")) {
         if (isOnline && pendingServeRef.current !== null) {
           const serveReq = pendingServeRef.current;
           pendingServeRef.current = null;
@@ -796,6 +1025,13 @@ export const TableTennis3D = ({
         }
       }
 
+      const mySuperNow =
+        mySide === "left" ? currentState.leftSuper : currentState.rightSuper;
+      if (prevMySuper < SUPER_MAX && mySuperNow >= SUPER_MAX) {
+        soundEngine.playSuperReady();
+      }
+      prevMySuper = mySuperNow;
+
       if (!prevWinner && currentState.winner) {
         soundEngine.playWinFanfare();
       }
@@ -817,24 +1053,84 @@ export const TableTennis3D = ({
         });
       }
 
-      // Vizual raketka zarba animatsiyalari
-      leftHitImpulse = Math.max(0, leftHitImpulse - dt * 5.2);
-      rightHitImpulse = Math.max(0, rightHitImpulse - dt * 5.2);
+      // VFX & animatsiyalarni yangilash
+      if (!isPaused) {
+        leftHitImpulse = Math.max(0, leftHitImpulse - dt * 5.2);
+        rightHitImpulse = Math.max(0, rightHitImpulse - dt * 5.2);
+        netFlashAlpha = Math.max(0, netFlashAlpha - dt * 3.5);
+        netFlashMat.opacity = netFlashAlpha;
+        shakeIntensity *= Math.pow(0.015, dt);
 
-      if (bounceRingAlpha > 0) {
-        bounceRingAlpha = Math.max(0, bounceRingAlpha - dt * 2.8);
-        bounceRingMat.opacity = bounceRingAlpha;
-        bounceRing.scale.addScalar(dt * 3.5);
+        if (bounceRingAlpha > 0) {
+          bounceRingAlpha = Math.max(0, bounceRingAlpha - dt * 2.8);
+          bounceRingMat.opacity = bounceRingAlpha;
+          bounceRing.scale.addScalar(dt * 3.6);
+        }
+
+        // Uchqun zarrachalari
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          if (p.life <= 0) continue;
+          p.life -= dt;
+          if (p.life <= 0) {
+            p.mesh.visible = false;
+            continue;
+          }
+          p.vy -= 6.5 * dt;
+          p.mesh.position.x += p.vx * dt;
+          p.mesh.position.y += p.vy * dt;
+          p.mesh.position.z += p.vz * dt;
+          const t = p.life / p.maxLife;
+          p.mat.opacity = t * 0.95;
+          p.mesh.scale.setScalar(0.4 + t * 0.8);
+        }
+
+        // To'p izi (motion trail)
+        const inFlight =
+          currentState.phase === "rally" ||
+          currentState.phase === "serve_flight" ||
+          currentState.phase === "point_over";
+        trailTimer += dt;
+        if (inFlight && trailTimer >= 0.014) {
+          trailTimer = 0;
+          trailPositions[trailIndex].set(
+            currentState.ballX,
+            currentState.ballY,
+            currentState.ballZ
+          );
+          trailIndex = (trailIndex + 1) % TRAIL_COUNT;
+        }
+        for (let i = 0; i < TRAIL_COUNT; i++) {
+          const ageIdx = (trailIndex - 1 - i + TRAIL_COUNT) % TRAIL_COUNT;
+          const item = trailMeshes[i];
+          if (!inFlight) {
+            item.mesh.visible = false;
+          } else {
+            const frac = 1 - i / TRAIL_COUNT;
+            item.mesh.visible = true;
+            item.mesh.position.copy(trailPositions[ageIdx]);
+            item.mesh.scale.setScalar(0.25 + frac * 0.65);
+            item.mat.color.setHex(
+              currentState.superShotActive ? 0xff7b00 : 0xfef08a
+            );
+            item.mat.opacity =
+              frac * (currentState.superShotActive ? 0.55 : 0.24);
+          }
+        }
       }
 
       // To'p va Super Udar aura
-      ballMesh.position.set(currentState.ballX, currentState.ballY, currentState.ballZ);
+      ballMesh.position.set(
+        currentState.ballX,
+        currentState.ballY,
+        currentState.ballZ
+      );
       superHalo.position.copy(ballMesh.position);
       if (currentState.superShotActive) {
         ballMat.color.setHex(0xff6b00);
         ballMat.emissive.setHex(0xea580c);
-        ballMat.emissiveIntensity = 0.85;
-        superHaloMat.opacity = 0.32 + Math.sin(now * 0.025) * 0.12;
+        ballMat.emissiveIntensity = 0.9;
+        superHaloMat.opacity = 0.36 + Math.sin(now * 0.025) * 0.14;
       } else {
         ballMat.color.setHex(0xfacc15);
         ballMat.emissive.setHex(0x713f12);
@@ -855,13 +1151,15 @@ export const TableTennis3D = ({
         0,
         currentState.ballY - (ballOverTable ? TABLE_SURFACE_Y : 0)
       );
-      ballShadow.scale.setScalar(Math.max(0.45, 1.15 - heightAboveSurface * 0.65));
+      ballShadow.scale.setScalar(
+        Math.max(0.45, 1.15 - heightAboveSurface * 0.65)
+      );
       (ballShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(
         0.12,
         0.48 - heightAboveSurface * 0.35
       );
 
-      // Raketkalar harakati va bosish animatsiyasi
+      // Raketkalar animatsiyasi (hover + zarba + bilak burilishi)
       const leftVelZ = currentState.leftPaddleZ - prevLeftZ;
       const rightVelZ = currentState.rightPaddleZ - prevRightZ;
       prevLeftZ = currentState.leftPaddleZ;
@@ -895,32 +1193,43 @@ export const TableTennis3D = ({
         currentState.rightSuper >= SUPER_MAX ? 0xfacc15 : 0xf43f5e
       );
 
+      const idleHover = Math.sin(now * 0.0045) * 0.012;
+
       leftRacketAnchor.position.set(
-        currentState.leftPaddleX + leftSwingAmt * (leftIsSoft ? 0.08 : 0.2),
-        TABLE_SURFACE_Y + 0.2,
+        currentState.leftPaddleX + leftSwingAmt * (leftIsSoft ? 0.09 : 0.22),
+        TABLE_SURFACE_Y + 0.2 + idleHover,
         currentState.leftPaddleZ
       );
       rightRacketAnchor.position.set(
-        currentState.rightPaddleX - rightSwingAmt * (rightIsSoft ? 0.08 : 0.2),
-        TABLE_SURFACE_Y + 0.2,
+        currentState.rightPaddleX - rightSwingAmt * (rightIsSoft ? 0.09 : 0.22),
+        TABLE_SURFACE_Y + 0.2 - idleHover,
         currentState.rightPaddleZ
       );
 
       leftRacketSlot.rotation.z =
-        -0.14 - leftSwingAmt * (leftIsSoft ? 0.24 : 0.62);
+        -0.14 - leftSwingAmt * (leftIsSoft ? 0.25 : 0.68);
       leftRacketSlot.rotation.x = THREE.MathUtils.clamp(-leftVelZ * 6, -0.35, 0.35);
+      leftRacketSlot.rotation.y =
+        -currentState.leftPaddleZ * 0.22 + leftSwingAmt * 0.28;
 
       rightRacketSlot.rotation.z =
-        0.14 + rightSwingAmt * (rightIsSoft ? 0.24 : 0.62);
+        0.14 + rightSwingAmt * (rightIsSoft ? 0.25 : 0.68);
       rightRacketSlot.rotation.x = THREE.MathUtils.clamp(
         -rightVelZ * 6,
         -0.35,
         0.35
       );
+      rightRacketSlot.rotation.y =
+        currentState.rightPaddleZ * 0.22 - rightSwingAmt * 0.28;
 
       // Slow-motion paytida kamera to'p atrofida aylanadi!
-      if (currentState.phase === "point_over" && currentState.pointPauseTimer > 0) {
-        orbitAngle += dt * 2.15;
+      if (
+        currentState.phase === "point_over" &&
+        currentState.pointPauseTimer > 0
+      ) {
+        if (!isPaused) {
+          orbitAngle += dt * 2.15;
+        }
         targetCamPos.set(
           currentState.ballX + Math.cos(orbitAngle) * 0.92,
           Math.max(0.28, currentState.ballY + 0.34),
@@ -963,12 +1272,21 @@ export const TableTennis3D = ({
           targetLookAt.set(0, TABLE_SURFACE_Y, 0);
         } else {
           targetCamPos.set(0, 2.1, 3.15);
-          targetLookAt.set(currentState.ballX * 0.12, TABLE_SURFACE_Y + 0.12, 0);
+          targetLookAt.set(
+            currentState.ballX * 0.12,
+            TABLE_SURFACE_Y + 0.12,
+            0
+          );
         }
 
         const camLerp = preset === "firstPerson" ? 0.22 : 0.12;
         camera.position.lerp(targetCamPos, camLerp);
         currentLookAt.lerp(targetLookAt, camLerp + 0.02);
+      }
+
+      if (shakeIntensity > 0.002 && !isPaused) {
+        camera.position.x += (Math.random() - 0.5) * shakeIntensity;
+        camera.position.y += (Math.random() - 0.5) * shakeIntensity;
       }
 
       camera.lookAt(currentLookAt);
@@ -981,16 +1299,27 @@ export const TableTennis3D = ({
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
+      onRegisterLockFnRef.current?.(null);
+      document.removeEventListener("pointerlockchange", handlePointerLockChange);
+      if (document.pointerLockElement === renderer.domElement) {
+        document.exitPointerLock?.();
+      }
       window.removeEventListener("resize", handleResize);
       resizeObserver?.disconnect();
       renderer.domElement.removeEventListener("pointermove", handlePointerMove);
       renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
       floor.geometry.dispose();
       (floor.material as THREE.Material).dispose();
+      netFlashMesh.geometry.dispose();
+      netFlashMat.dispose();
       ballMesh.geometry.dispose();
       ballMat.dispose();
       superHalo.geometry.dispose();
       superHaloMat.dispose();
+      trailGeo.dispose();
+      trailMeshes.forEach((t) => t.mat.dispose());
+      particleGeo.dispose();
+      particles.forEach((p) => p.mat.dispose());
       ballShadow.geometry.dispose();
       (ballShadow.material as THREE.Material).dispose();
       bounceRing.geometry.dispose();
@@ -1017,9 +1346,9 @@ export const TableTennis3D = ({
           type="button"
           className="btn-fullscreen-overlay"
           onClick={onToggleFullscreen}
-          title={isFullscreen ? "Oddiy ekranga qaytish (Esc)" : "To'liq ekran"}
+          title="To'liq ekran (F)"
         >
-          {isFullscreen ? "✕ Oddiy ekran" : "⛶ To'liq ekran"}
+          {isFullscreen ? "✕ Oddiy ekran (F)" : "⛶ To'liq ekran (F)"}
         </button>
       )}
       <div className="game-info">
@@ -1027,8 +1356,8 @@ export const TableTennis3D = ({
           <strong>{leftName}</strong> vs <strong>{rightName}</strong>
         </div>
         <div>
-          Chap Click: Kuchli udar • O&apos;ng Click: Sekin qaytarish • Space +
-          Click: Super Udar
+          Chap Click: Udar • O&apos;ng Click: Sekin • Space+Click: Super • F:
+          Full Screen • Esc: Pauza
         </div>
         <div className="model-badge">
           {assetsLoaded >= 2

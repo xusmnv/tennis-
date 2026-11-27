@@ -67,8 +67,20 @@ export const GamePage = () => {
   const [player, setPlayer] = useState<PlayerSide>("left");
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("firstPerson");
   const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(0.8);
+  const [mouseSensitivity, setMouseSensitivity] = useState(1.0);
+
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPointerLocked, setIsPointerLocked] = useState(false);
+  const [botPaused, setBotPaused] = useState(false);
+  const [onlinePauseSeconds, setOnlinePauseSeconds] = useState<number | null>(
+    null
+  );
+  const [onlinePausedBy, setOnlinePausedBy] = useState("");
+  const [pauseNotice, setPauseNotice] = useState("");
+
   const gameStageRef = useRef<HTMLDivElement>(null);
+  const lockPointerRef = useRef<(() => void) | null>(null);
 
   const [hud, setHud] = useState<HudSnapshot>({
     leftScore: 0,
@@ -104,6 +116,8 @@ export const GamePage = () => {
   const playerNameRef = useRef(defaultName);
   const playerRef = useRef<PlayerSide>("left");
   const tossTimersRef = useRef<number[]>([]);
+  const noticeTimerRef = useRef<number | null>(null);
+  const hudRef = useRef(hud);
 
   useEffect(() => {
     myReadyRef.current = myReady;
@@ -121,6 +135,10 @@ export const GamePage = () => {
     playerRef.current = player;
   }, [player]);
 
+  useEffect(() => {
+    hudRef.current = hud;
+  }, [hud]);
+
   const clearTossTimers = useCallback(() => {
     for (const id of tossTimersRef.current) {
       window.clearTimeout(id);
@@ -129,6 +147,24 @@ export const GamePage = () => {
   }, []);
 
   useEffect(() => clearTossTimers, [clearTossTimers]);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showPauseNotice = useCallback((msg: string) => {
+    setPauseNotice(msg);
+    if (noticeTimerRef.current) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setPauseNotice("");
+    }, 2600);
+  }, []);
 
   useEffect(() => {
     const syncFullscreen = () => {
@@ -153,6 +189,42 @@ export const GamePage = () => {
       // Brauzer ruxsat bermasa jimgina o'tkazib yuborish
     }
   }, []);
+
+  // F tugmasi bilan Full Screen yoqish / o'chirish
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (tossPhase !== "playing") return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.code === "KeyF") {
+        e.preventDefault();
+        toggleFullscreen();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tossPhase, toggleFullscreen]);
+
+  // Online 30 soniyalik teskari sanoq taymeri
+  useEffect(() => {
+    if (onlinePauseSeconds === null) return;
+    if (onlinePauseSeconds <= 0) {
+      const t = window.setTimeout(() => {
+        setOnlinePauseSeconds(null);
+        setOnlinePausedBy("");
+      }, 0);
+      return () => window.clearTimeout(t);
+    }
+
+    if (onlinePauseSeconds <= 5) {
+      soundEngine.playCountdownTick();
+    }
+
+    const timer = window.setTimeout(() => {
+      setOnlinePauseSeconds((s) => (s !== null ? Math.max(0, s - 1) : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [onlinePauseSeconds]);
 
   useEffect(() => {
     if (!user) return;
@@ -186,6 +258,10 @@ export const GamePage = () => {
     setConnectionState("new");
     setOpponentReady(false);
     setMyReady(false);
+    setBotPaused(false);
+    setOnlinePauseSeconds(null);
+    setOnlinePausedBy("");
+    setPauseNotice("");
     myReadyRef.current = false;
     opponentReadyRef.current = false;
     setTossPhase("idle");
@@ -213,6 +289,8 @@ export const GamePage = () => {
       clearTossTimers();
       soundEngine.unlock();
       soundEngine.playCoinToss();
+      setBotPaused(false);
+      setOnlinePauseSeconds(null);
       setFirstServer(winnerSide);
       setTossPhase("tossing");
 
@@ -306,6 +384,9 @@ export const GamePage = () => {
   };
 
   const leaveMatch = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
     resetRoomState();
     setRoomId(null);
     setMode("idle");
@@ -339,6 +420,7 @@ export const GamePage = () => {
     setConnected(false);
     setOpponentReady(false);
     opponentReadyRef.current = false;
+    setOnlinePauseSeconds(null);
     setTossPhase("idle");
     setStatus("Raqib bilan aloqa uzildi.");
   }, []);
@@ -369,6 +451,14 @@ export const GamePage = () => {
           events: msg.events,
           seq: remoteSeqRef.current,
         };
+      } else if (msg.type === "pause") {
+        if (msg.paused) {
+          setOnlinePauseSeconds(30);
+          setOnlinePausedBy(msg.by || "Raqib");
+        } else {
+          setOnlinePauseSeconds(null);
+          setOnlinePausedBy("");
+        }
       } else if (msg.type === "restart") {
         if (playerRef.current === "left") {
           triggerHostOnlineToss();
@@ -379,6 +469,68 @@ export const GamePage = () => {
     },
     [runCoinToss, triggerHostOnlineToss]
   );
+
+  // Esc bosilganda Bot rejimida istalgan vaqt sozlamalar, Online rejimida esa faqat ochko olinganda 30s pauza
+  const handleEscapeAction = useCallback(() => {
+    if (tossPhase !== "playing" || hudRef.current.winner) return;
+
+    if (mode === "bot") {
+      setBotPaused((prev) => !prev);
+      return;
+    }
+
+    if (mode === "online") {
+      if (onlinePauseSeconds !== null) {
+        setOnlinePauseSeconds(null);
+        setOnlinePausedBy("");
+        sendRef.current?.({
+          type: "pause",
+          paused: false,
+          by: playerNameRef.current,
+        });
+        return;
+      }
+
+      const phase = hudRef.current.phase;
+      if (phase === "point_over" || phase === "serve_ready") {
+        setOnlinePauseSeconds(30);
+        setOnlinePausedBy(playerNameRef.current);
+        sendRef.current?.({
+          type: "pause",
+          paused: true,
+          by: playerNameRef.current,
+        });
+      } else {
+        showPauseNotice(
+          "⚠️ Online o'yinda pauza faqat ochko olinganda (to'p to'xtaganda) mumkin!"
+        );
+      }
+    }
+  }, [mode, tossPhase, onlinePauseSeconds, showPauseNotice]);
+
+  const handleResumePlay = () => {
+    if (mode === "bot") {
+      setBotPaused(false);
+    } else if (mode === "online" && onlinePauseSeconds !== null) {
+      setOnlinePauseSeconds(null);
+      setOnlinePausedBy("");
+      sendGameMessage({
+        type: "pause",
+        paused: false,
+        by: playerNameRef.current,
+      });
+    }
+    lockPointerRef.current?.();
+  };
+
+  const handleVolumeChange = (nextVol: number) => {
+    setVolume(nextVol);
+    soundEngine.setVolume(nextVol);
+    if (nextVol > 0 && muted) {
+      setMuted(false);
+      soundEngine.setMuted(false);
+    }
+  };
 
   const handleNameChange = (value: string) => {
     setPlayerName(value);
@@ -410,6 +562,8 @@ export const GamePage = () => {
 
   const handleRestart = () => {
     soundEngine.unlock();
+    setBotPaused(false);
+    setOnlinePauseSeconds(null);
     if (mode === "bot") {
       const side: PlayerSide = Math.random() < 0.5 ? "left" : "right";
       runCoinToss(side);
@@ -460,6 +614,10 @@ export const GamePage = () => {
         ? rightName
         : null;
 
+  const isGamePaused =
+    (mode === "bot" && botPaused) ||
+    (mode === "online" && onlinePauseSeconds !== null);
+
   return (
     <>
       <Header />
@@ -509,7 +667,7 @@ export const GamePage = () => {
               </button>
               {hud.winner && (
                 <button onClick={handleRestart} className="btn-ready">
-                  Qayta o'ynash (Qur'a)
+                  Qayta o&apos;ynash (Qur&apos;a)
                 </button>
               )}
               <button onClick={leaveMatch} className="btn-secondary">
@@ -523,8 +681,8 @@ export const GamePage = () => {
                 <h3>O&apos;yinga tayyorgarlik</h3>
                 <p className="select-hint">
                   Chap Click: Kuchli zarba • O&apos;ng Click: Sekin qaytarish •
-                  Hech nima bosilmasa to&apos;p o&apos;tib ketadi • Space + Click:
-                  Super Udar
+                  Space + Click: Super Udar • F: To&apos;liq ekran • Esc:
+                  Pauza/Sozlamalar
                 </p>
 
                 <div className="form-group name-input-wrap">
@@ -695,7 +853,14 @@ export const GamePage = () => {
                     }
                     onClick={toggleFullscreen}
                   >
-                    {isFullscreen ? "✕ Oddiy ekran" : "⛶ To'liq ekran"}
+                    {isFullscreen ? "✕ Oddiy ekran (F)" : "⛶ To'liq ekran (F)"}
+                  </button>
+                  <button
+                    type="button"
+                    className={isGamePaused ? "btn-cam btn-cam-active" : "btn-cam"}
+                    onClick={handleEscapeAction}
+                  >
+                    {mode === "bot" ? "⚙️ Sozlamalar (Esc)" : "⏸️ Pauza (Esc)"}
                   </button>
                   {isFullscreen && hud.winner && (
                     <button
@@ -723,6 +888,15 @@ export const GamePage = () => {
                       !hud.winner &&
                       " (Chap/O'ng Click!)"}
                   </span>
+                  {!isPointerLocked && !isGamePaused && !hud.winner && (
+                    <button
+                      type="button"
+                      className="lock-hint-pill"
+                      onClick={() => lockPointerRef.current?.()}
+                    >
+                      🖱️ Sichqonchani yashirish / qulflash uchun bosing
+                    </button>
+                  )}
                   {hud.phase === "point_over" && !hud.winner && (
                     <span className="slowmo-pill">
                       🎬 Slow-Motion Replay...
@@ -738,25 +912,186 @@ export const GamePage = () => {
                   )}
                 </div>
 
-                <TableTennis3D
-                  mode={mode === "bot" ? "bot" : "online"}
-                  botDifficulty={botDifficulty}
-                  player={player}
-                  firstServer={firstServer}
-                  leftName={leftName}
-                  rightName={rightName}
-                  active={!hud.winner}
-                  resetSignal={resetSignal}
-                  cameraPreset={cameraPreset}
-                  opponentPaddleRef={opponentPaddleRef}
-                  pendingServeRef={pendingServeRef}
-                  pendingSwingRef={pendingSwingRef}
-                  remoteStateRef={remoteStateRef}
-                  sendMessage={sendGameMessage}
-                  onHudUpdate={setHud}
-                  isFullscreen={isFullscreen}
-                  onToggleFullscreen={toggleFullscreen}
-                />
+                {pauseNotice && (
+                  <div className="pause-notice-toast">{pauseNotice}</div>
+                )}
+
+                <div className="viewport-wrap">
+                  <TableTennis3D
+                    mode={mode === "bot" ? "bot" : "online"}
+                    botDifficulty={botDifficulty}
+                    player={player}
+                    firstServer={firstServer}
+                    leftName={leftName}
+                    rightName={rightName}
+                    active={!hud.winner}
+                    paused={isGamePaused}
+                    mouseSensitivity={mouseSensitivity}
+                    resetSignal={resetSignal}
+                    cameraPreset={cameraPreset}
+                    opponentPaddleRef={opponentPaddleRef}
+                    pendingServeRef={pendingServeRef}
+                    pendingSwingRef={pendingSwingRef}
+                    remoteStateRef={remoteStateRef}
+                    sendMessage={sendGameMessage}
+                    onHudUpdate={setHud}
+                    isFullscreen={isFullscreen}
+                    onToggleFullscreen={toggleFullscreen}
+                    onPointerLockChange={setIsPointerLocked}
+                    onEscapeAction={handleEscapeAction}
+                    onRegisterLockFn={(fn) => {
+                      lockPointerRef.current = fn;
+                    }}
+                  />
+
+                  {/* Bot Sozlamalar & Pauza yoki Online 30s Pauza Modal */}
+                  {isGamePaused && (
+                    <div className="pause-modal-backdrop">
+                      <div className="pause-modal-card">
+                        {mode === "online" && onlinePauseSeconds !== null ? (
+                          <>
+                            <h3>⏸️ Online Pauza</h3>
+                            <p className="pause-sub">
+                              Pauza qo&apos;ydi: <strong>{onlinePausedBy}</strong>
+                            </p>
+                            <div className="pause-countdown-badge">
+                              ⏳ {onlinePauseSeconds} soniya
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <h3>⚙️ Pauza &amp; Sozlamalar</h3>
+                            <p className="pause-sub">
+                              Sichqoncha bo&apos;shatildi — sozlamalarni o&apos;zgartiring
+                            </p>
+                          </>
+                        )}
+
+                        <div className="settings-group">
+                          <span className="settings-label">🎥 Kamera burchagi</span>
+                          <div className="settings-cam-grid">
+                            <button
+                              type="button"
+                              className={
+                                cameraPreset === "firstPerson"
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setCameraPreset("firstPerson")}
+                            >
+                              👁️ 1-shaxs
+                            </button>
+                            <button
+                              type="button"
+                              className={
+                                cameraPreset === "player"
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setCameraPreset("player")}
+                            >
+                              🎥 3-shaxs
+                            </button>
+                            <button
+                              type="button"
+                              className={
+                                cameraPreset === "broadcast"
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setCameraPreset("broadcast")}
+                            >
+                              🏟️ Yon
+                            </button>
+                            <button
+                              type="button"
+                              className={
+                                cameraPreset === "top"
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setCameraPreset("top")}
+                            >
+                              🔝 Yuqori
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="settings-group">
+                          <label
+                            htmlFor="mouse-sens-slider"
+                            className="settings-label"
+                          >
+                            🖱️ Sichqoncha sezgirligi:{" "}
+                            <strong>{mouseSensitivity.toFixed(1)}x</strong>
+                          </label>
+                          <input
+                            id="mouse-sens-slider"
+                            type="range"
+                            min={0.3}
+                            max={2.5}
+                            step={0.1}
+                            value={mouseSensitivity}
+                            onChange={(e) =>
+                              setMouseSensitivity(parseFloat(e.target.value))
+                            }
+                            className="settings-slider"
+                          />
+                        </div>
+
+                        <div className="settings-group">
+                          <label
+                            htmlFor="volume-slider"
+                            className="settings-label"
+                          >
+                            🔊 Ovoz balandligi:{" "}
+                            <strong>
+                              {muted ? "O'chiq" : `${Math.round(volume * 100)}%`}
+                            </strong>
+                          </label>
+                          <input
+                            id="volume-slider"
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={muted ? 0 : volume}
+                            onChange={(e) =>
+                              handleVolumeChange(parseFloat(e.target.value))
+                            }
+                            className="settings-slider"
+                          />
+                        </div>
+
+                        <div className="pause-actions">
+                          <button
+                            type="button"
+                            onClick={handleResumePlay}
+                            className="btn-ready"
+                          >
+                            ▶ Davom etish
+                          </button>
+                          {mode === "bot" && (
+                            <button
+                              type="button"
+                              onClick={handleRestart}
+                              className="btn-secondary"
+                            >
+                              🔄 Qayta boshlash
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={leaveMatch}
+                            className="btn-secondary"
+                          >
+                            Lobbyga chiqish
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 {/* Pastki Super Udar ko'rsatkichlari */}
                 <div className="super-meters-row">

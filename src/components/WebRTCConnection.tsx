@@ -22,6 +22,7 @@ export type GameMessage =
   | { type: "swing"; kind: SwingKind }
   | { type: "paddle"; x: number; z: number }
   | { type: "state"; state: GameState; events: SoundEvent[] }
+  | { type: "pause"; paused: boolean; by: string }
   | { type: "restart" };
 
 interface WebRTCConnectionProps {
