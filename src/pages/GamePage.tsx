@@ -8,7 +8,7 @@ import {
   WebRTCConnection,
   type GameMessage,
 } from "../components/WebRTCConnection";
-import { TableTennis } from "../components/TableTennis";
+import { TableTennis3D, type CameraPreset } from "../components/TableTennis3D";
 import {
   CANVAS_HEIGHT,
   PADDLE_HEIGHT,
@@ -37,6 +37,7 @@ export const GamePage = () => {
   const [myReady, setMyReady] = useState(false);
   const [invites, setInvites] = useState<InviteItem[]>([]);
   const [player, setPlayer] = useState<"left" | "right">("left");
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>("player");
   const [scores, setScores] = useState({ left: 0, right: 0 });
   const [winner, setWinner] = useState<"left" | "right" | null>(null);
   const [resetSignal, setResetSignal] = useState(0);
@@ -144,7 +145,7 @@ export const GamePage = () => {
     setPlayer("left");
     setMyReady(true);
     setOpponentReady(true);
-    setStatus("Bot bilan mashq rejimi");
+    setStatus("3D Bot bilan mashq rejimi");
   };
 
   const leaveMatch = () => {
@@ -300,6 +301,42 @@ export const GamePage = () => {
               {status && <span className="game-status">{status}</span>}
             </div>
 
+            {isGameActive && (
+              <div className="camera-switcher" role="group" aria-label="Kamera burchagi">
+                <button
+                  type="button"
+                  className={
+                    cameraPreset === "player"
+                      ? "btn-cam btn-cam-active"
+                      : "btn-cam"
+                  }
+                  onClick={() => setCameraPreset("player")}
+                >
+                  🎥 3D O'yinchi
+                </button>
+                <button
+                  type="button"
+                  className={
+                    cameraPreset === "broadcast"
+                      ? "btn-cam btn-cam-active"
+                      : "btn-cam"
+                  }
+                  onClick={() => setCameraPreset("broadcast")}
+                >
+                  🏟️ 3D Yon ko'rinish
+                </button>
+                <button
+                  type="button"
+                  className={
+                    cameraPreset === "top" ? "btn-cam btn-cam-active" : "btn-cam"
+                  }
+                  onClick={() => setCameraPreset("top")}
+                >
+                  🔝 Yuqori 3D
+                </button>
+              </div>
+            )}
+
             {winner && (
               <div className="winner-banner">
                 🏆{" "}
@@ -312,11 +349,12 @@ export const GamePage = () => {
             )}
 
             {isGameActive ? (
-              <TableTennis
+              <TableTennis3D
                 mode={mode === "bot" ? "bot" : "online"}
                 player={player}
                 active={!winner}
                 resetSignal={resetSignal}
+                cameraPreset={cameraPreset}
                 opponentPaddleYRef={opponentPaddleYRef}
                 remoteStateRef={remoteStateRef}
                 sendMessage={sendGameMessage}
@@ -389,13 +427,13 @@ export const GamePage = () => {
             </div>
 
             <div className="start-section">
-              <h3>Yangi o'yinni boshlash</h3>
+              <h3>Yangi o'yinni boshlash (3D)</h3>
               <div className="lobby-actions">
                 <button onClick={createRoom} className="btn-primary">
                   O'yin xonasini yaratish
                 </button>
                 <button onClick={startBotMode} className="btn-secondary-lg">
-                  🤖 Bot bilan o'ynash (1 kishilik mashq)
+                  🤖 Bot bilan 3D o'ynash (1 kishilik mashq)
                 </button>
               </div>
 
