@@ -20,10 +20,11 @@ export const PADDLE_HIT_MAX_Y = TABLE_SURFACE_Y + 0.72;
 export const PADDLE_MOVE_SPEED = 2.45; // m/s
 export const BOT_MOVE_SPEED = 1.95; // m/s
 export const GRAVITY = 8.8; // m/s^2
+export const MAGNUS_COEFF = 0.0082; // Aylanish (Magnus effekti) koeffitsienti
 export const TABLE_RESTITUTION = 0.86;
 export const WINNING_SCORE = 11;
 
-export const SWING_WINDOW = 0.24; // Sichqoncha bosilgandan keyingi zarba oynasi (soniya)
+export const SWING_WINDOW = 0.24;
 export const SLOW_MO_DURATION = 1.85;
 export const SLOW_MO_SCALE = 0.22;
 
@@ -36,6 +37,7 @@ export type PlayerSide = "left" | "right";
 export type SwingKind = "power" | "soft" | "super";
 export type PlayPhase = "serve_ready" | "serve_flight" | "rally" | "point_over";
 export type BotDifficulty = "very_easy" | "easy" | "medium" | "hard" | "expert";
+export type SpinPreset = "normal" | "topspin" | "backspin" | "side_left" | "side_right";
 
 export interface BotProfile {
   label: string;
@@ -47,6 +49,7 @@ export interface BotProfile {
   superChance: number;
   aimCounterOffset: number;
   serveDelay: number;
+  spinSkill: number;
 }
 
 export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
@@ -60,6 +63,7 @@ export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
     superChance: 0,
     aimCounterOffset: 0,
     serveDelay: 1.25,
+    spinSkill: 0,
   },
   easy: {
     label: "Easy",
@@ -71,10 +75,11 @@ export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
     superChance: 0.15,
     aimCounterOffset: 0.15,
     serveDelay: 1.05,
+    spinSkill: 0.2,
   },
   medium: {
     label: "Medium",
-    description: "Muvozanatli tezlik va o'rtacha aniqlikda o'ynaydi",
+    description: "Muvozanatli tezlik, yengil burash va o'rtacha aniqlik",
     moveSpeed: 1.95,
     reactionX: -0.55,
     aimNoise: 0.04,
@@ -82,10 +87,11 @@ export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
     superChance: 0.45,
     aimCounterOffset: 0.35,
     serveDelay: 0.85,
+    spinSkill: 0.5,
   },
   hard: {
     label: "Hard",
-    description: "Tezkor reaksiya, burchaklarga kuchli zarbalar beradi",
+    description: "Tezkor reaksiya, burchaklarga kuchli va burilgan zarbalar",
     moveSpeed: 2.55,
     reactionX: -1.45,
     aimNoise: 0.015,
@@ -93,10 +99,11 @@ export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
     superChance: 0.75,
     aimCounterOffset: 0.65,
     serveDelay: 0.65,
+    spinSkill: 0.8,
   },
   expert: {
     label: "Expert",
-    description: "Pro daraja: to'pni oldindan bashorat qiladi va Super Udar ishlatadi",
+    description: "Pro daraja: to'pni oldindan bashorat qiladi, kuchli burash va Super Udar",
     moveSpeed: 3.25,
     reactionX: -1.8,
     aimNoise: 0.003,
@@ -104,8 +111,10 @@ export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
     superChance: 1.0,
     aimCounterOffset: 0.9,
     serveDelay: 0.45,
+    spinSkill: 1.0,
   },
 };
+
 export type SoundEvent =
   | "paddle_left_power"
   | "paddle_left_soft"
@@ -126,10 +135,15 @@ export interface GameState {
   ballVX: number;
   ballVY: number;
   ballVZ: number;
+  spinX: number;
+  spinY: number;
+  spinZ: number;
   leftPaddleX: number;
   leftPaddleZ: number;
   rightPaddleX: number;
   rightPaddleZ: number;
+  leftPaddleTilt: number; // -1 (kesma/backspin) .. +1 (topspin)
+  rightPaddleTilt: number;
   leftSwingTimer: number;
   rightSwingTimer: number;
   leftSwingKind: SwingKind;
@@ -139,6 +153,10 @@ export interface GameState {
   superShotActive: boolean;
   leftScore: number;
   rightScore: number;
+  leftSets: number;
+  rightSets: number;
+  bestOf: 1 | 3;
+  currentSet: number;
   firstServer: PlayerSide;
   currentServer: PlayerSide;
   phase: PlayPhase;
@@ -150,6 +168,7 @@ export interface GameState {
   pointPauseTimer: number;
   serveBotTimer: number;
   lastEventText: string;
+  spinLabel: string;
   winner: PlayerSide | null;
 }
 
@@ -164,6 +183,25 @@ export const clampPaddleZ = (z: number): number =>
 export const clampPaddleX = (x: number, side: PlayerSide): number => {
   const absX = Math.max(PADDLE_MIN_X, Math.min(PADDLE_MAX_X, Math.abs(x)));
   return side === "left" ? -absX : absX;
+};
+
+export const clampTilt = (t: number): number => Math.max(-1, Math.min(1, t));
+
+const clampSpin = (s: number): number => Math.max(-52, Math.min(52, s));
+
+export const describeSpin = (
+  ballVX: number,
+  spinY: number,
+  spinZ: number
+): string => {
+  const dir = ballVX >= 0 ? 1 : -1;
+  const topspin = -dir * spinZ;
+  if (Math.abs(spinY) > 18 && Math.abs(spinY) >= Math.abs(topspin)) {
+    return spinY > 0 ? "🌀 Chapga burish" : "🌀 O'ngga burish";
+  }
+  if (topspin > 16) return "🔥 Topspin";
+  if (topspin < -12) return "❄️ Kesma (Backspin)";
+  return "Tekis";
 };
 
 /**
@@ -187,7 +225,7 @@ export const computeCurrentServer = (
 export const isDeuce = (leftScore: number, rightScore: number): boolean =>
   leftScore >= 10 && rightScore >= 10;
 
-export const getMatchWinner = (
+export const getSetWinner = (
   leftScore: number,
   rightScore: number
 ): PlayerSide | null => {
@@ -196,8 +234,12 @@ export const getMatchWinner = (
   return null;
 };
 
+// Backwards-compatible alias
+export const getMatchWinner = getSetWinner;
+
 export const initialGameState = (
-  firstServer: PlayerSide = "left"
+  firstServer: PlayerSide = "left",
+  bestOf: 1 | 3 = 1
 ): GameState => {
   const startX = firstServer === "left" ? -PADDLE_X_OFFSET : PADDLE_X_OFFSET;
   return {
@@ -207,10 +249,15 @@ export const initialGameState = (
     ballVX: 0,
     ballVY: 0,
     ballVZ: 0,
+    spinX: 0,
+    spinY: 0,
+    spinZ: 0,
     leftPaddleX: -PADDLE_X_OFFSET,
     leftPaddleZ: 0,
     rightPaddleX: PADDLE_X_OFFSET,
     rightPaddleZ: 0,
+    leftPaddleTilt: 0,
+    rightPaddleTilt: 0,
     leftSwingTimer: 0,
     rightSwingTimer: 0,
     leftSwingKind: "power",
@@ -220,6 +267,10 @@ export const initialGameState = (
     superShotActive: false,
     leftScore: 0,
     rightScore: 0,
+    leftSets: 0,
+    rightSets: 0,
+    bestOf,
+    currentSet: 1,
     firstServer,
     currentServer: firstServer,
     phase: "serve_ready",
@@ -232,8 +283,9 @@ export const initialGameState = (
     serveBotTimer: 0.9,
     lastEventText:
       firstServer === "left"
-        ? "Chap o'yinchi uzatadi (Chap Click: tez • O'ng Click: sekin)"
+        ? "Chap o'yinchi uzatadi"
         : "O'ng o'yinchi uzatadi",
+    spinLabel: "Tekis",
     winner: null,
   };
 };
@@ -244,7 +296,6 @@ const prepareNextServe = (
   rightScore: number,
   reasonText: string
 ): GameState => {
-  const winner = getMatchWinner(leftScore, rightScore);
   const nextServer = computeCurrentServer(
     leftScore,
     rightScore,
@@ -260,11 +311,14 @@ const prepareNextServe = (
     ballVX: 0,
     ballVY: 0,
     ballVZ: 0,
+    spinX: 0,
+    spinY: 0,
+    spinZ: 0,
     superShotActive: false,
     leftScore,
     rightScore,
     currentServer: nextServer,
-    phase: winner ? "point_over" : "serve_ready",
+    phase: state.winner ? "point_over" : "serve_ready",
     lastHitter: null,
     serverSideBounces: 0,
     receiverSideBounces: 0,
@@ -273,14 +327,15 @@ const prepareNextServe = (
     pointPauseTimer: 0,
     serveBotTimer: 0.85,
     lastEventText: reasonText,
-    winner,
+    spinLabel: "Tekis",
   };
 };
 
 export const triggerPaddleSwing = (
   state: GameState,
   side: PlayerSide,
-  kind: SwingKind
+  kind: SwingKind,
+  sideSpinBias = 0
 ): GameState => {
   const meter = side === "left" ? state.leftSuper : state.rightSuper;
   const resolvedKind: SwingKind =
@@ -291,6 +346,8 @@ export const triggerPaddleSwing = (
       ...state,
       leftSwingTimer: SWING_WINDOW,
       leftSwingKind: resolvedKind,
+      leftPaddleTilt:
+        sideSpinBias !== 0 ? state.leftPaddleTilt : state.leftPaddleTilt,
     };
   }
   return {
@@ -307,6 +364,8 @@ const computeBallisticShot = (
   targetX: number,
   targetZ: number,
   flightSpeedX: number,
+  spinY: number,
+  spinZ: number,
   netClearanceOffset = 0.04
 ) => {
   const dir = targetX > fromX ? 1 : -1;
@@ -314,12 +373,16 @@ const computeBallisticShot = (
   let speedX = Math.max(2.2, Math.min(7.2, flightSpeedX));
   let t = distX / speedX;
 
+  // Magnus kuchini hisobga olib vertikal va gorizontal tezlikni moslash
+  const effGravity = GRAVITY - spinZ * (dir * speedX) * MAGNUS_COEFF;
+  const safeGravity = Math.max(4.5, Math.min(13.5, effGravity));
+
   const tNet = Math.abs(0 - fromX) / speedX;
   const minPeakClearance = NET_TOP_Y + BALL_RADIUS + netClearanceOffset;
   let vy =
-    (TABLE_SURFACE_Y + BALL_RADIUS - fromY + 0.5 * GRAVITY * t * t) / t;
+    (TABLE_SURFACE_Y + BALL_RADIUS - fromY + 0.5 * safeGravity * t * t) / t;
 
-  const yAtNet = fromY + vy * tNet - 0.5 * GRAVITY * tNet * tNet;
+  const yAtNet = fromY + vy * tNet - 0.5 * safeGravity * tNet * tNet;
   if (yAtNet < minPeakClearance) {
     const boost = (minPeakClearance - yAtNet) / Math.max(0.1, tNet);
     vy += boost + 0.14;
@@ -327,7 +390,8 @@ const computeBallisticShot = (
   }
 
   t = distX / speedX;
-  const vz = (targetZ - fromZ) / t;
+  // Sidespin Magnus burilishini qisman oldindan qo'shib, qolgan qismini havoda burish
+  const vz = (targetZ - fromZ) / t + (spinY * dir * speedX * MAGNUS_COEFF * t) * 0.18;
 
   return {
     ballVX: dir * speedX,
@@ -340,7 +404,8 @@ export const launchServe = (
   state: GameState,
   side: PlayerSide,
   aimBias = 0,
-  kind: SwingKind = "power"
+  kind: SwingKind = "power",
+  sideSpinInput = 0
 ): StepResult => {
   if (
     state.phase !== "serve_ready" ||
@@ -361,13 +426,14 @@ export const launchServe = (
   const dir = side === "left" ? 1 : -1;
   const paddleX = side === "left" ? state.leftPaddleX : state.rightPaddleX;
   const paddleZ = side === "left" ? state.leftPaddleZ : state.rightPaddleZ;
+  const paddleTilt =
+    side === "left" ? state.leftPaddleTilt : state.rightPaddleTilt;
 
   const startX = paddleX + dir * 0.14;
   const startY = TABLE_SURFACE_Y + 0.24;
   const startZ = paddleZ;
 
-  const ownBounceX =
-    resolvedKind === "soft" ? -dir * 0.55 : -dir * 0.7;
+  const ownBounceX = resolvedKind === "soft" ? -dir * 0.55 : -dir * 0.7;
   const ownBounceZ = Math.max(
     -TABLE_HALF_WIDTH + 0.16,
     Math.min(TABLE_HALF_WIDTH - 0.16, paddleZ * 0.5 + aimBias * 0.25)
@@ -381,6 +447,13 @@ export const launchServe = (
       startY +
       0.5 * GRAVITY * flightTimeToOwn * flightTimeToOwn) /
     flightTimeToOwn;
+
+  const topspin =
+    (resolvedKind === "super" ? 26 : resolvedKind === "soft" ? -8 : 12) +
+    paddleTilt * 24;
+  const spinZ = clampSpin(-dir * topspin);
+  const spinY = clampSpin(-dir * sideSpinInput * 26);
+  const spinX = clampSpin(spinY * 0.35);
 
   const nextLeftSuper =
     side === "left"
@@ -417,6 +490,9 @@ export const launchServe = (
       ballVX: vx,
       ballVY: vy,
       ballVZ: vz,
+      spinX,
+      spinY,
+      spinZ,
       leftSwingTimer: side === "left" ? SWING_WINDOW : state.leftSwingTimer,
       rightSwingTimer: side === "right" ? SWING_WINDOW : state.rightSwingTimer,
       leftSwingKind: side === "left" ? resolvedKind : state.leftSwingKind,
@@ -435,6 +511,7 @@ export const launchServe = (
         : resolvedKind === "soft"
           ? "Sekin uzatish amalga oshirildi"
           : "Tezkor uzatish!",
+      spinLabel: describeSpin(vx, spinY, spinZ),
     },
     events: [soundEv],
   };
@@ -445,7 +522,7 @@ export const updateBotPaddle3D = (
   botSide: PlayerSide,
   dt: number,
   difficulty: BotDifficulty = "medium"
-): { x: number; z: number; swingKind: SwingKind | null } => {
+): { x: number; z: number; tilt: number; swingKind: SwingKind | null } => {
   const profile = BOT_PROFILES[difficulty];
   const curX = botSide === "left" ? state.leftPaddleX : state.rightPaddleX;
   const curZ = botSide === "left" ? state.leftPaddleZ : state.rightPaddleZ;
@@ -466,9 +543,13 @@ export const updateBotPaddle3D = (
   } else if (shouldTrack) {
     const timeToBot =
       Math.abs(curX - state.ballX) / Math.max(0.8, Math.abs(state.ballVX));
+    // Hard/Expert botlar sidespin burilishini ham taxmin qiladi
+    const curveShift = -state.spinY * state.ballVX * MAGNUS_COEFF * 0.5 * timeToBot * timeToBot;
     const predictedZ =
       difficulty === "hard" || difficulty === "expert"
-        ? state.ballZ + state.ballVZ * Math.min(0.45, timeToBot * 0.6)
+        ? state.ballZ +
+          state.ballVZ * Math.min(0.45, timeToBot * 0.65) +
+          curveShift * 0.5
         : state.ballZ;
     const wobble = Math.sin(Date.now() * 0.0035) * profile.aimNoise;
     desiredZ = clampPaddleZ(predictedZ + wobble);
@@ -499,9 +580,15 @@ export const updateBotPaddle3D = (
     }
   }
 
+  const botTilt =
+    profile.spinSkill *
+    (swingKind === "soft" ? -0.65 : 0.75) *
+    (Math.sin(Date.now() * 0.002) > -0.3 ? 1 : -0.5);
+
   return {
     x: clampPaddleX(curX, botSide),
     z: clampPaddleZ(nextZ),
+    tilt: clampTilt(botTilt),
     swingKind,
   };
 };
@@ -511,7 +598,9 @@ export const stepPhysics = (
   dtRaw: number,
   leftPaddleVZ = 0,
   rightPaddleVZ = 0,
-  botRightDifficulty?: BotDifficulty
+  botRightDifficulty?: BotDifficulty,
+  leftSideSpinInput = 0,
+  rightSideSpinInput = 0
 ): StepResult => {
   const dt = Math.min(0.033, Math.max(0.001, dtRaw));
   const events: SoundEvent[] = [];
@@ -519,7 +608,6 @@ export const stepPhysics = (
   let leftSwingTimer = Math.max(0, state.leftSwingTimer - dt);
   let rightSwingTimer = Math.max(0, state.rightSwingTimer - dt);
 
-  // Ochko olingandan keyin slow-motion kamera aylanishi davomida to'p sekin harakatda qoladi
   if (state.phase === "point_over") {
     const dtSlow = dt * SLOW_MO_SCALE;
     let { ballX, ballY, ballZ, ballVX, ballVY, ballVZ } = state;
@@ -624,6 +712,9 @@ export const stepPhysics = (
     ballVX,
     ballVY,
     ballVZ,
+    spinX,
+    spinY,
+    spinZ,
     leftSuper,
     rightSuper,
     superShotActive,
@@ -636,20 +727,32 @@ export const stepPhysics = (
   } = state;
 
   const prevX = ballX;
-  ballVY -= GRAVITY * dt;
-  const airDrag = Math.pow(0.992, dt * 60);
+
+  // Haqiqiy 3D Magnus kuchi (burilgan to'p havoda egiladi va pastga/yuqoriga tortiladi!)
+  const magAX = (spinY * ballVZ - spinZ * ballVY) * MAGNUS_COEFF;
+  const magAY = (spinZ * ballVX - spinX * ballVZ) * MAGNUS_COEFF;
+  const magAZ = (spinX * ballVY - spinY * ballVX) * MAGNUS_COEFF;
+
+  ballVX += magAX * dt;
+  ballVY += (magAY - GRAVITY) * dt;
+  ballVZ += magAZ * dt;
+
+  const airDrag = Math.pow(0.993, dt * 60);
   ballVX *= airDrag;
   ballVZ *= airDrag;
+  const spinDrag = Math.pow(0.996, dt * 60);
+  spinX *= spinDrag;
+  spinY *= spinDrag;
+  spinZ *= spinDrag;
 
   ballX += ballVX * dt;
   ballY += ballVY * dt;
   ballZ += ballVZ * dt;
 
   const awardPoint = (winnerSide: PlayerSide, reason: string): StepResult => {
-    const leftScore = state.leftScore + (winnerSide === "left" ? 1 : 0);
-    const rightScore = state.rightScore + (winnerSide === "right" ? 1 : 0);
+    let leftScore = state.leftScore + (winnerSide === "left" ? 1 : 0);
+    let rightScore = state.rightScore + (winnerSide === "right" ? 1 : 0);
 
-    // Ochko olish to'pga teginishdan 2 barobar ko'p Super Udar to'ldiradi!
     const nextLeftSuper =
       winnerSide === "left"
         ? Math.min(SUPER_MAX, leftSuper + SUPER_POINT_CHARGE)
@@ -660,7 +763,31 @@ export const stepPhysics = (
         : rightSuper;
 
     events.push(winnerSide === "left" ? "point_left" : "point_right");
-    const matchWinner = getMatchWinner(leftScore, rightScore);
+
+    const setWinner = getSetWinner(leftScore, rightScore);
+    let leftSets = state.leftSets;
+    let rightSets = state.rightSets;
+    let currentSet = state.currentSet;
+    let firstServer = state.firstServer;
+    let matchWinner: PlayerSide | null = null;
+    let finalReason = reason;
+
+    if (setWinner) {
+      if (setWinner === "left") leftSets += 1;
+      else rightSets += 1;
+
+      const setsNeeded = state.bestOf === 3 ? 2 : 1;
+      if (leftSets >= setsNeeded || rightSets >= setsNeeded) {
+        matchWinner = setWinner;
+      } else {
+        // Keyingi setga o'tish (ITTF bo'yicha birinchi uzatuvchi almashadi)
+        currentSet += 1;
+        leftScore = 0;
+        rightScore = 0;
+        firstServer = state.firstServer === "left" ? "right" : "left";
+        finalReason = `${currentSet - 1}-set tugadi! ${currentSet}-set boshlanmoqda`;
+      }
+    }
 
     return {
       state: {
@@ -671,6 +798,9 @@ export const stepPhysics = (
         ballVX,
         ballVY,
         ballVZ,
+        spinX,
+        spinY,
+        spinZ,
         leftSwingTimer,
         rightSwingTimer,
         leftSuper: nextLeftSuper,
@@ -678,16 +808,20 @@ export const stepPhysics = (
         superShotActive,
         leftScore,
         rightScore,
+        leftSets,
+        rightSets,
+        currentSet,
+        firstServer,
         phase: "point_over",
         pointPauseTimer: SLOW_MO_DURATION,
-        lastEventText: reason,
+        lastEventText: finalReason,
         winner: matchWinner,
       },
       events,
     };
   };
 
-  // 1. To'r bilan to'qnashuv (x = 0)
+  // 1. To'r bilan to'qnashuv
   const crossedNet =
     (prevX < -NET_THICKNESS && ballX >= -NET_THICKNESS) ||
     (prevX > NET_THICKNESS && ballX <= NET_THICKNESS) ||
@@ -715,14 +849,29 @@ export const stepPhysics = (
     }
   }
 
-  // 2. Stol yuzasiga urilish (yonlarda ko'rinmas devor YO'Q!)
+  // 2. Stol yuzasiga urilish + Spin ta'siri
   const onTableSurface =
     Math.abs(ballX) <= TABLE_HALF_LENGTH &&
     Math.abs(ballZ) <= TABLE_HALF_WIDTH;
 
   if (onTableSurface && ballY - BALL_RADIUS <= TABLE_SURFACE_Y && ballVY < 0) {
     ballY = TABLE_SURFACE_Y + BALL_RADIUS;
-    ballVY = -ballVY * TABLE_RESTITUTION;
+
+    const dir = ballVX >= 0 ? 1 : -1;
+    const topspinAmt = -dir * spinZ; // >0 topspin, <0 backspin
+
+    const bounceRestitution = Math.max(
+      0.74,
+      Math.min(0.94, TABLE_RESTITUTION - topspinAmt * 0.0018)
+    );
+    ballVY = -ballVY * bounceRestitution;
+    ballVX += dir * topspinAmt * 0.011;
+    ballVZ += spinY * 0.014;
+
+    spinX *= 0.85;
+    spinY *= 0.82;
+    spinZ *= 0.82;
+
     events.push("table_bounce");
 
     const bouncedSide: PlayerSide = ballX < 0 ? "left" : "right";
@@ -735,15 +884,14 @@ export const stepPhysics = (
             state.currentServer === "left" ? "right" : "left";
           return awardPoint(opp, "Uzatish xatosi: o'z maydonida 2 marta sakradi");
         }
-        const dir = state.currentServer === "left" ? 1 : -1;
+        const serveDir = state.currentServer === "left" ? 1 : -1;
         const speedX =
           state.leftSwingKind === "super" || state.rightSwingKind === "super"
             ? 4.6
             : state.leftSwingKind === "soft" || state.rightSwingKind === "soft"
               ? 2.55
               : 3.35;
-        const targetX =
-          dir * (speedX < 2.8 ? 0.62 : 0.9);
+        const targetX = serveDir * (speedX < 2.8 ? 0.62 : 0.9);
         const targetZ = Math.max(
           -TABLE_HALF_WIDTH + 0.14,
           Math.min(TABLE_HALF_WIDTH - 0.14, ballZ + ballVZ * 0.35)
@@ -755,6 +903,8 @@ export const stepPhysics = (
           targetX,
           targetZ,
           speedX,
+          spinY,
+          spinZ,
           0.05
         );
         ballVX = shot.ballVX;
@@ -764,14 +914,23 @@ export const stepPhysics = (
         if (serverSideBounces === 0) {
           const opp: PlayerSide =
             state.currentServer === "left" ? "right" : "left";
-          return awardPoint(opp, "Uzatish xatosi: avval o'z maydoningizga tushishi shart");
+          return awardPoint(
+            opp,
+            "Uzatish xatosi: avval o'z maydoningizga tushishi shart"
+          );
         }
         receiverSideBounces += 1;
         if (touchedNetOnServe && receiverSideBounces === 1) {
           events.push("let_serve");
           return {
             state: prepareNextServe(
-              { ...state, leftSwingTimer, rightSwingTimer, leftSuper, rightSuper },
+              {
+                ...state,
+                leftSwingTimer,
+                rightSwingTimer,
+                leftSuper,
+                rightSuper,
+              },
               state.leftScore,
               state.rightScore,
               "LET! To'p to'rga tegdi — qayta uzatish"
@@ -795,25 +954,29 @@ export const stepPhysics = (
       }
       rallyBouncesOnTarget += 1;
       if (rallyBouncesOnTarget >= 2) {
-        const scorer = lastHitter ?? (bouncedSide === "left" ? "right" : "left");
+        const scorer =
+          lastHitter ?? (bouncedSide === "left" ? "right" : "left");
         return awardPoint(scorer, "To'p 2 marta sakradi!");
       }
     }
   }
 
-  // 3. Raketka zarbasi: FAQAT sichqoncha tugmasi bosilgan bo'lsa (swingTimer > 0) uradi, aks holda o'tib ketadi!
+  // 3. Raketka zarbasi + Raketkani burib to'pni aylantirish
   const checkPaddleStrike = (side: PlayerSide): boolean => {
     if (lastHitter === side) return false;
     if (phase === "serve_flight") return false;
     if (rallyBouncesOnTarget < 1) return false;
 
     const swingTimer = side === "left" ? leftSwingTimer : rightSwingTimer;
-    const swingKind = side === "left" ? state.leftSwingKind : state.rightSwingKind;
+    const swingKind =
+      side === "left" ? state.leftSwingKind : state.rightSwingKind;
     if (swingTimer <= 0) return false;
 
     const px = side === "left" ? state.leftPaddleX : state.rightPaddleX;
     const pz = side === "left" ? state.leftPaddleZ : state.rightPaddleZ;
     const pVZ = side === "left" ? leftPaddleVZ : rightPaddleVZ;
+    const tilt = side === "left" ? state.leftPaddleTilt : state.rightPaddleTilt;
+    const sideInput = side === "left" ? leftSideSpinInput : rightSideSpinInput;
 
     const movingTowardPaddle = side === "left" ? ballVX < 0 : ballVX > 0;
     if (!movingTowardPaddle) return false;
@@ -838,9 +1001,21 @@ export const stepPhysics = (
     );
     const swingFactor = Math.min(1.5, Math.abs(pVZ) * 0.25);
 
+    // Yangi aylanishni hisoblash: raketka burilishi (tilt) + yon harakat (pVZ) + kiruvchi aylanish
+    const baseTopspin =
+      effectiveKind === "super" ? 30 : effectiveKind === "soft" ? -8 : 14;
+    const incomingTopspin = dir * spinZ; // raqibning topspin/kesmasi qisman qaytadi
+    const nextTopspin = baseTopspin + tilt * 28 + incomingTopspin * 0.2;
+    const nextSpinZ = clampSpin(-dir * nextTopspin);
+    const nextSpinY = clampSpin(
+      -dir * (pVZ * 9.5 + offsetZ * 10 + sideInput * 28)
+    );
+    const nextSpinX = clampSpin(nextSpinY * 0.35);
+
     let speedX = 4.65 + swingFactor * 0.85;
     let targetX =
-      dir * (0.88 + Math.min(0.45, swingFactor * 0.28 + Math.abs(offsetZ) * 0.14));
+      dir *
+      (0.88 + Math.min(0.45, swingFactor * 0.28 + Math.abs(offsetZ) * 0.14));
     let aimZ = ballZ + offsetZ * 0.65 + pVZ * 0.15;
     let clearance = 0.035;
 
@@ -856,7 +1031,6 @@ export const stepPhysics = (
       clearance = 0.022;
     }
 
-    // Bot darajasiga qarab o'ng tomon burchaklarga aqlli yo'naltirish
     if (side === "right" && botRightDifficulty) {
       const botProfile = BOT_PROFILES[botRightDifficulty];
       if (botProfile.aimCounterOffset > 0) {
@@ -874,24 +1048,32 @@ export const stepPhysics = (
       targetX,
       aimZ,
       speedX,
+      nextSpinY,
+      nextSpinZ,
       clearance
     );
 
     ballVX = shot.ballVX;
     ballVY = shot.ballVY;
     ballVZ = shot.ballVZ;
+    spinX = nextSpinX;
+    spinY = nextSpinY;
+    spinZ = nextSpinZ;
     ballX = px + dir * (PADDLE_HIT_REACH_X * 0.52);
     lastHitter = side;
     rallyBouncesOnTarget = 0;
     superShotActive = isSuper;
 
-    // Zarba oynasini yopamiz (bitta bosish bitta zarba)
     if (side === "left") {
       leftSwingTimer = 0;
-      leftSuper = isSuper ? 0 : Math.min(SUPER_MAX, leftSuper + SUPER_HIT_CHARGE);
+      leftSuper = isSuper
+        ? 0
+        : Math.min(SUPER_MAX, leftSuper + SUPER_HIT_CHARGE);
     } else {
       rightSwingTimer = 0;
-      rightSuper = isSuper ? 0 : Math.min(SUPER_MAX, rightSuper + SUPER_HIT_CHARGE);
+      rightSuper = isSuper
+        ? 0
+        : Math.min(SUPER_MAX, rightSuper + SUPER_HIT_CHARGE);
     }
 
     events.push(
@@ -957,6 +1139,9 @@ export const stepPhysics = (
       ballVX,
       ballVY,
       ballVZ,
+      spinX,
+      spinY,
+      spinZ,
       leftSwingTimer,
       rightSwingTimer,
       leftSuper,
@@ -968,6 +1153,7 @@ export const stepPhysics = (
       receiverSideBounces,
       rallyBouncesOnTarget,
       touchedNetOnServe,
+      spinLabel: describeSpin(ballVX, spinY, spinZ),
     },
     events,
   };

@@ -15,12 +15,12 @@ const STUN_SERVERS: RTCIceServer[] = [
 ];
 
 export type GameMessage =
-  | { type: "playerInfo"; name: string }
+  | { type: "playerInfo"; name: string; bestOf?: 1 | 3 }
   | { type: "ready"; ready: boolean }
   | { type: "toss"; firstServer: PlayerSide }
-  | { type: "serve"; aimBias: number; kind: SwingKind }
-  | { type: "swing"; kind: SwingKind }
-  | { type: "paddle"; x: number; z: number }
+  | { type: "serve"; aimBias: number; kind: SwingKind; sideSpin: number }
+  | { type: "swing"; kind: SwingKind; sideSpin: number }
+  | { type: "paddle"; x: number; z: number; tilt: number }
   | { type: "state"; state: GameState; events: SoundEvent[] }
   | { type: "pause"; paused: boolean; by: string }
   | { type: "restart" };

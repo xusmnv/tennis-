@@ -8,12 +8,14 @@ import {
   NET_TOP_Y,
   PADDLE_MOVE_SPEED,
   PADDLE_X_OFFSET,
+  SLOW_MO_SCALE,
   SUPER_MAX,
   TABLE_HALF_LENGTH,
   TABLE_HALF_WIDTH,
   TABLE_SURFACE_Y,
   clampPaddleX,
   clampPaddleZ,
+  clampTilt,
   initialGameState,
   isDeuce,
   launchServe,
@@ -25,6 +27,7 @@ import {
   type PlayPhase,
   type PlayerSide,
   type SoundEvent,
+  type SpinPreset,
   type SwingKind,
 } from "../utils/gameHelpers";
 import { soundEngine } from "../utils/soundEffects";
@@ -36,31 +39,43 @@ export type CameraPreset = "firstPerson" | "player" | "broadcast" | "top";
 export interface HudSnapshot {
   leftScore: number;
   rightScore: number;
+  leftSets: number;
+  rightSets: number;
+  currentSet: number;
+  bestOf: 1 | 3;
   leftSuper: number;
   rightSuper: number;
   currentServer: PlayerSide;
   phase: PlayPhase;
   deuce: boolean;
   lastEventText: string;
+  spinLabel: string;
   winner: PlayerSide | null;
 }
 
 interface TableTennis3DProps {
   mode: "online" | "bot";
   botDifficulty: BotDifficulty;
+  bestOf: 1 | 3;
+  spinPreset: SpinPreset;
   deviceKind: DeviceKind;
   player: PlayerSide;
   firstServer: PlayerSide;
-  leftName: string;
-  rightName: string;
   active: boolean;
   paused: boolean;
   mouseSensitivity: number;
   resetSignal: number;
   cameraPreset: CameraPreset;
-  opponentPaddleRef: MutableRefObject<{ x: number; z: number }>;
-  pendingServeRef: MutableRefObject<{ aimBias: number; kind: SwingKind } | null>;
-  pendingSwingRef: MutableRefObject<SwingKind | null>;
+  opponentPaddleRef: MutableRefObject<{ x: number; z: number; tilt: number }>;
+  pendingServeRef: MutableRefObject<{
+    aimBias: number;
+    kind: SwingKind;
+    sideSpin: number;
+  } | null>;
+  pendingSwingRef: MutableRefObject<{
+    kind: SwingKind;
+    sideSpin: number;
+  } | null>;
   remoteStateRef: MutableRefObject<{
     state: GameState;
     events: SoundEvent[];
@@ -204,14 +219,24 @@ const createFallbackRacket = (color: number): THREE.Group => {
   return g;
 };
 
+const getPresetSpinValues = (
+  preset: SpinPreset
+): { tilt: number; sideSpin: number } => {
+  if (preset === "topspin") return { tilt: 0.9, sideSpin: 0 };
+  if (preset === "backspin") return { tilt: -0.9, sideSpin: 0 };
+  if (preset === "side_left") return { tilt: 0.25, sideSpin: 1.0 };
+  if (preset === "side_right") return { tilt: 0.25, sideSpin: -1.0 };
+  return { tilt: 0, sideSpin: 0 };
+};
+
 export const TableTennis3D = ({
   mode,
   botDifficulty,
+  bestOf,
+  spinPreset,
   deviceKind,
   player,
   firstServer,
-  leftName,
-  rightName,
   active,
   paused,
   mouseSensitivity,
@@ -235,8 +260,10 @@ export const TableTennis3D = ({
   const myPaddleRef = useRef({
     x: player === "left" ? -PADDLE_X_OFFSET : PADDLE_X_OFFSET,
     z: 0,
+    tilt: 0,
   });
-  const localStateRef = useRef<GameState>(initialGameState(firstServer));
+  const sideSpinRef = useRef(0);
+  const localStateRef = useRef<GameState>(initialGameState(firstServer, bestOf));
   const lastRemoteSeqRef = useRef(-1);
   const localVisualSwingRef = useRef<{ timer: number; kind: SwingKind }>({
     timer: 0,
@@ -264,6 +291,12 @@ export const TableTennis3D = ({
   const onRegisterSwingFnRef = useRef(onRegisterSwingFn);
 
   useEffect(() => {
+    const presetVals = getPresetSpinValues(spinPreset);
+    myPaddleRef.current.tilt = presetVals.tilt;
+    sideSpinRef.current = presetVals.sideSpin;
+  }, [spinPreset]);
+
+  useEffect(() => {
     activeRef.current = active;
     pausedRef.current = paused;
     modeRef.current = mode;
@@ -288,26 +321,32 @@ export const TableTennis3D = ({
   }, [paused]);
 
   useEffect(() => {
-    const fresh = initialGameState(firstServer);
+    const fresh = initialGameState(firstServer, bestOf);
     localStateRef.current = fresh;
     remoteStateRef.current = null;
     lastRemoteSeqRef.current = -1;
     myPaddleRef.current = {
       x: player === "left" ? -PADDLE_X_OFFSET : PADDLE_X_OFFSET,
       z: 0,
+      tilt: myPaddleRef.current.tilt,
     };
     onHudUpdateRef.current({
       leftScore: fresh.leftScore,
       rightScore: fresh.rightScore,
+      leftSets: fresh.leftSets,
+      rightSets: fresh.rightSets,
+      currentSet: fresh.currentSet,
+      bestOf: fresh.bestOf,
       leftSuper: fresh.leftSuper,
       rightSuper: fresh.rightSuper,
       currentServer: fresh.currentServer,
       phase: fresh.phase,
       deuce: isDeuce(fresh.leftScore, fresh.rightScore),
       lastEventText: fresh.lastEventText,
+      spinLabel: fresh.spinLabel,
       winner: fresh.winner,
     });
-  }, [resetSignal, firstServer, player, remoteStateRef]);
+  }, [resetSignal, firstServer, bestOf, player, remoteStateRef]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -420,7 +459,7 @@ export const TableTennis3D = ({
     netFlashMesh.position.set(0, (TABLE_SURFACE_Y + NET_TOP_Y) / 2, 0);
     scene.add(netFlashMesh);
 
-    // To'p va Super Udar aura
+    // To'p va aylanish chizig'i (to'p aylanayotgani ko'rinib turishi uchun!)
     const ballMat = new THREE.MeshStandardMaterial({
       color: 0xfacc15,
       emissive: 0x713f12,
@@ -432,6 +471,13 @@ export const TableTennis3D = ({
       ballMat
     );
     ballMesh.castShadow = true;
+
+    const ballSeamMat = new THREE.MeshBasicMaterial({ color: 0xea580c });
+    const ballSeam = new THREE.Mesh(
+      new THREE.TorusGeometry(BALL_RADIUS * 1.01, 0.0028, 6, 20),
+      ballSeamMat
+    );
+    ballMesh.add(ballSeam);
     scene.add(ballMesh);
 
     const superHaloMat = new THREE.MeshBasicMaterial({
@@ -646,15 +692,28 @@ export const TableTennis3D = ({
           ? "power"
           : requestedKind;
 
+      const sideSpin = sideSpinRef.current;
+
       if (
         cur.phase === "serve_ready" &&
         cur.currentServer === playerRef.current
       ) {
         const aimBias = Math.max(-1, Math.min(1, myPaddleRef.current.z / 0.65));
         if (modeRef.current === "online" && playerRef.current === "right") {
-          sendMessageRef.current({ type: "serve", aimBias, kind: swingKind });
+          sendMessageRef.current({
+            type: "serve",
+            aimBias,
+            kind: swingKind,
+            sideSpin,
+          });
         } else {
-          const res = launchServe(cur, playerRef.current, aimBias, swingKind);
+          const res = launchServe(
+            cur,
+            playerRef.current,
+            aimBias,
+            swingKind,
+            sideSpin
+          );
           localStateRef.current = res.state;
           soundEngine.playPaddleHit(swingKind);
         }
@@ -664,12 +723,13 @@ export const TableTennis3D = ({
 
       localVisualSwingRef.current = { timer: 0.24, kind: swingKind };
       if (modeRef.current === "online" && playerRef.current === "right") {
-        sendMessageRef.current({ type: "swing", kind: swingKind });
+        sendMessageRef.current({ type: "swing", kind: swingKind, sideSpin });
       } else {
         localStateRef.current = triggerPaddleSwing(
           cur,
           playerRef.current,
-          swingKind
+          swingKind,
+          sideSpin
         );
       }
     };
@@ -725,9 +785,18 @@ export const TableTennis3D = ({
         Math.abs(nextZ - myPaddleRef.current.z) > 0.001 ||
         Math.abs(nextX - myPaddleRef.current.x) > 0.001
       ) {
-        myPaddleRef.current = { x: nextX, z: nextZ };
+        myPaddleRef.current = {
+          x: nextX,
+          z: nextZ,
+          tilt: myPaddleRef.current.tilt,
+        };
         if (isOnline) {
-          sendMessageRef.current({ type: "paddle", x: nextX, z: nextZ });
+          sendMessageRef.current({
+            type: "paddle",
+            x: nextX,
+            z: nextZ,
+            tilt: myPaddleRef.current.tilt,
+          });
         }
       }
     };
@@ -795,9 +864,18 @@ export const TableTennis3D = ({
           Math.abs(clampedZ - myPaddleRef.current.z) > 0.002 ||
           Math.abs(clampedX - myPaddleRef.current.x) > 0.002
         ) {
-          myPaddleRef.current = { x: clampedX, z: clampedZ };
+          myPaddleRef.current = {
+            x: clampedX,
+            z: clampedZ,
+            tilt: myPaddleRef.current.tilt,
+          };
           if (isOnline) {
-            sendMessageRef.current({ type: "paddle", x: clampedX, z: clampedZ });
+            sendMessageRef.current({
+              type: "paddle",
+              x: clampedX,
+              z: clampedZ,
+              tilt: myPaddleRef.current.tilt,
+            });
           }
         }
       }
@@ -833,10 +911,31 @@ export const TableTennis3D = ({
       }
     };
 
+    const handleWheel = (e: WheelEvent) => {
+      if (!activeRef.current || pausedRef.current) return;
+      e.preventDefault();
+      // Sichqoncha g'ildiragi bilan raketkani burish (yuqoriga = topspin, pastga = kesma)
+      const nextTilt = clampTilt(
+        myPaddleRef.current.tilt + (e.deltaY < 0 ? 0.2 : -0.2)
+      );
+      if (nextTilt !== myPaddleRef.current.tilt) {
+        myPaddleRef.current.tilt = nextTilt;
+        if (modeRef.current === "online") {
+          sendMessageRef.current({
+            type: "paddle",
+            x: myPaddleRef.current.x,
+            z: myPaddleRef.current.z,
+            tilt: nextTilt,
+          });
+        }
+      }
+    };
+
     renderer.domElement.addEventListener("pointermove", handlePointerMove);
     renderer.domElement.addEventListener("pointerdown", handlePointerDown);
     renderer.domElement.addEventListener("pointerup", handlePointerUp);
     renderer.domElement.addEventListener("pointercancel", handlePointerUp);
+    renderer.domElement.addEventListener("wheel", handleWheel, { passive: false });
 
     const handleResize = () => {
       if (!container) return;
@@ -972,15 +1071,34 @@ export const TableTennis3D = ({
               dx += speed;
           }
 
-          if (dz !== 0 || dx !== 0) {
+          let tiltChanged = false;
+          if (keysRef.current["KeyE"]) {
+            myPaddleRef.current.tilt = clampTilt(
+              myPaddleRef.current.tilt + dt * 2.2
+            );
+            tiltChanged = true;
+          }
+          if (keysRef.current["KeyQ"]) {
+            myPaddleRef.current.tilt = clampTilt(
+              myPaddleRef.current.tilt - dt * 2.2
+            );
+            tiltChanged = true;
+          }
+
+          if (dz !== 0 || dx !== 0 || tiltChanged) {
             const nextZ = clampPaddleZ(myPaddleRef.current.z + dz);
             const nextX = clampPaddleX(myPaddleRef.current.x + dx, mySide);
-            myPaddleRef.current = { x: nextX, z: nextZ };
+            myPaddleRef.current = {
+              x: nextX,
+              z: nextZ,
+              tilt: myPaddleRef.current.tilt,
+            };
             if (isOnline) {
               sendMessageRef.current({
                 type: "paddle",
                 x: nextX,
                 z: nextZ,
+                tilt: myPaddleRef.current.tilt,
               });
             }
           }
@@ -1000,6 +1118,7 @@ export const TableTennis3D = ({
             ...packet.state,
             rightPaddleX: myPaddleRef.current.x,
             rightPaddleZ: myPaddleRef.current.z,
+            rightPaddleTilt: myPaddleRef.current.tilt,
           };
           localStateRef.current = currentState;
         }
@@ -1011,7 +1130,8 @@ export const TableTennis3D = ({
             currentState,
             "right",
             serveReq.aimBias,
-            serveReq.kind
+            serveReq.kind,
+            serveReq.sideSpin
           );
           currentState = serveRes.state;
           handleEvents(serveRes.events, currentState);
@@ -1020,14 +1140,21 @@ export const TableTennis3D = ({
         if (isOnline && pendingSwingRef.current !== null) {
           const swingReq = pendingSwingRef.current;
           pendingSwingRef.current = null;
-          currentState = triggerPaddleSwing(currentState, "right", swingReq);
+          currentState = triggerPaddleSwing(
+            currentState,
+            "right",
+            swingReq.kind,
+            swingReq.sideSpin
+          );
         }
 
         const nextLeftX = myPaddleRef.current.x;
         const nextLeftZ = myPaddleRef.current.z;
+        const nextLeftTilt = myPaddleRef.current.tilt;
 
         let nextRightX = opponentPaddleRef.current.x;
         let nextRightZ = opponentPaddleRef.current.z;
+        let nextRightTilt = opponentPaddleRef.current.tilt;
 
         if (modeRef.current === "bot") {
           const difficulty = botDifficultyRef.current;
@@ -1035,6 +1162,7 @@ export const TableTennis3D = ({
           const botPos = updateBotPaddle3D(currentState, "right", dt, difficulty);
           nextRightX = botPos.x;
           nextRightZ = botPos.z;
+          nextRightTilt = botPos.tilt;
           if (botPos.swingKind) {
             currentState = triggerPaddleSwing(
               currentState,
@@ -1059,7 +1187,8 @@ export const TableTennis3D = ({
               currentState,
               "right",
               Math.sin(now * 0.003) * (0.25 + profile.aimCounterOffset * 0.5),
-              botServeKind
+              botServeKind,
+              profile.spinSkill * Math.sin(now * 0.005)
             );
             currentState = botServe.state;
             handleEvents(botServe.events, currentState);
@@ -1074,13 +1203,21 @@ export const TableTennis3D = ({
             ...currentState,
             leftPaddleX: nextLeftX,
             leftPaddleZ: nextLeftZ,
+            leftPaddleTilt: nextLeftTilt,
             rightPaddleX: nextRightX,
             rightPaddleZ: nextRightZ,
+            rightPaddleTilt: nextRightTilt,
           },
           dt,
           leftVZ,
           rightVZ,
-          modeRef.current === "bot" ? botDifficultyRef.current : undefined
+          modeRef.current === "bot" ? botDifficultyRef.current : undefined,
+          sideSpinRef.current,
+          modeRef.current === "bot"
+            ? BOT_PROFILES[botDifficultyRef.current].spinSkill *
+                Math.sin(now * 0.004) *
+                0.7
+            : 0
         );
         currentState = stepped.state;
         localStateRef.current = currentState;
@@ -1107,18 +1244,23 @@ export const TableTennis3D = ({
       }
       prevWinner = currentState.winner;
 
-      const hudKey = `${currentState.leftScore}-${currentState.rightScore}-${currentState.leftSuper}-${currentState.rightSuper}-${currentState.currentServer}-${currentState.phase}-${currentState.lastEventText}-${currentState.winner}`;
+      const hudKey = `${currentState.leftScore}-${currentState.rightScore}-${currentState.leftSets}-${currentState.rightSets}-${currentState.currentSet}-${currentState.leftSuper}-${currentState.rightSuper}-${currentState.currentServer}-${currentState.phase}-${currentState.lastEventText}-${currentState.spinLabel}-${currentState.winner}`;
       if (hudKey !== lastHudKey) {
         lastHudKey = hudKey;
         onHudUpdateRef.current({
           leftScore: currentState.leftScore,
           rightScore: currentState.rightScore,
+          leftSets: currentState.leftSets,
+          rightSets: currentState.rightSets,
+          currentSet: currentState.currentSet,
+          bestOf: currentState.bestOf,
           leftSuper: currentState.leftSuper,
           rightSuper: currentState.rightSuper,
           currentServer: currentState.currentServer,
           phase: currentState.phase,
           deuce: isDeuce(currentState.leftScore, currentState.rightScore),
           lastEventText: currentState.lastEventText,
+          spinLabel: currentState.spinLabel,
           winner: currentState.winner,
         });
       }
@@ -1189,12 +1331,19 @@ export const TableTennis3D = ({
         }
       }
 
-      // To'p va Super Udar aura
+      // To'p va Super Udar aura + haqiqiy 3D aylanish animatsiyasi
       ballMesh.position.set(
         currentState.ballX,
         currentState.ballY,
         currentState.ballZ
       );
+      if (!isPaused) {
+        const spinDt =
+          currentState.phase === "point_over" ? dt * SLOW_MO_SCALE : dt;
+        ballMesh.rotation.x += currentState.spinX * spinDt;
+        ballMesh.rotation.y += currentState.spinY * spinDt;
+        ballMesh.rotation.z += currentState.spinZ * spinDt;
+      }
       superHalo.position.copy(ballMesh.position);
       if (currentState.superShotActive) {
         ballMat.color.setHex(0xff6b00);
@@ -1276,21 +1425,30 @@ export const TableTennis3D = ({
         currentState.rightPaddleZ
       );
 
+      const leftSideTwist =
+        mySide === "left" ? sideSpinRef.current * 0.35 : 0;
+      const rightSideTwist =
+        mySide === "right" ? sideSpinRef.current * 0.35 : 0;
+
       leftRacketSlot.rotation.z =
-        -0.14 - leftSwingAmt * (leftIsSoft ? 0.25 : 0.68);
+        -0.14 -
+        leftSwingAmt * (leftIsSoft ? 0.25 : 0.68) -
+        currentState.leftPaddleTilt * 0.42;
       leftRacketSlot.rotation.x = THREE.MathUtils.clamp(-leftVelZ * 6, -0.35, 0.35);
       leftRacketSlot.rotation.y =
-        -currentState.leftPaddleZ * 0.22 + leftSwingAmt * 0.28;
+        -currentState.leftPaddleZ * 0.22 + leftSwingAmt * 0.28 + leftSideTwist;
 
       rightRacketSlot.rotation.z =
-        0.14 + rightSwingAmt * (rightIsSoft ? 0.25 : 0.68);
+        0.14 +
+        rightSwingAmt * (rightIsSoft ? 0.25 : 0.68) +
+        currentState.rightPaddleTilt * 0.42;
       rightRacketSlot.rotation.x = THREE.MathUtils.clamp(
         -rightVelZ * 6,
         -0.35,
         0.35
       );
       rightRacketSlot.rotation.y =
-        currentState.rightPaddleZ * 0.22 - rightSwingAmt * 0.28;
+        currentState.rightPaddleZ * 0.22 - rightSwingAmt * 0.28 - rightSideTwist;
 
       // Slow-motion paytida kamera to'p atrofida aylanadi!
       if (
@@ -1381,12 +1539,15 @@ export const TableTennis3D = ({
       renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
       renderer.domElement.removeEventListener("pointerup", handlePointerUp);
       renderer.domElement.removeEventListener("pointercancel", handlePointerUp);
+      renderer.domElement.removeEventListener("wheel", handleWheel);
       floor.geometry.dispose();
       (floor.material as THREE.Material).dispose();
       netFlashMesh.geometry.dispose();
       netFlashMat.dispose();
       ballMesh.geometry.dispose();
       ballMat.dispose();
+      ballSeam.geometry.dispose();
+      ballSeamMat.dispose();
       superHalo.geometry.dispose();
       superHaloMat.dispose();
       trailGeo.dispose();
@@ -1429,18 +1590,10 @@ export const TableTennis3D = ({
         </button>
       )}
       <div className="game-info">
-        <div>
-          <strong>{leftName}</strong> vs <strong>{rightName}</strong>
-        </div>
-        <div>
-          {deviceKind === "mobile"
-            ? "📱 Barmoq bilan suring • O'ngdagi tugmalar bilan uring"
-            : "Chap Click: Udar • O'ng Click: Sekin • Space+Click: Super • F: Full Screen • Esc: Pauza"}
-        </div>
         <div className="model-badge">
           {assetsLoaded >= 2
-            ? `⚡ ${fps} FPS • Stol va Raketka 3D tayyor`
-            : `⚡ ${fps} FPS • 3D modellar yuklanmoqda (${assetsLoaded}/2)...`}
+            ? `⚡ ${fps} FPS`
+            : `⚡ ${fps} FPS (${assetsLoaded}/2)`}
         </div>
       </div>
     </div>
