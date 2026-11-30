@@ -1,3 +1,5 @@
+import type { BatStats, MiniGameId } from "../data/tttContent";
+
 // Haqiqiy ITTF stol tennisi o'lchamlari (metrda, ping_pong_table.glb ga mos)
 export const TABLE_HALF_LENGTH = 1.3725; // umumiy uzunlik 2.745 m (X o'qi)
 export const TABLE_HALF_WIDTH = 0.7625; // umumiy kenglik 1.525 m (Z o'qi)
@@ -12,32 +14,70 @@ export const PADDLE_MIN_X = 1.12;
 export const PADDLE_MAX_X = 1.66;
 export const PADDLE_MIN_Z = -0.96;
 export const PADDLE_MAX_Z = 0.96;
-export const PADDLE_HIT_HALF_WIDTH = 0.22;
-export const PADDLE_HIT_REACH_X = 0.24;
-export const PADDLE_HIT_MIN_Y = TABLE_SURFACE_Y - 0.12;
-export const PADDLE_HIT_MAX_Y = TABLE_SURFACE_Y + 0.72;
+export const PADDLE_HIT_HALF_WIDTH = 0.25;
+export const PADDLE_HIT_REACH_X = 0.27;
+export const PADDLE_HIT_MIN_Y = TABLE_SURFACE_Y - 0.14;
+export const PADDLE_HIT_MAX_Y = TABLE_SURFACE_Y + 0.78;
 
-export const PADDLE_MOVE_SPEED = 2.45; // m/s
-export const BOT_MOVE_SPEED = 1.95; // m/s
+export const PADDLE_MOVE_SPEED = 2.55; // m/s
+export const BOT_MOVE_SPEED = 2.0; // m/s
 export const GRAVITY = 8.8; // m/s^2
-export const MAGNUS_COEFF = 0.0082; // Aylanish (Magnus effekti) koeffitsienti
+export const MAGNUS_COEFF = 0.0086; // Aylanish (Magnus effekti) koeffitsienti
 export const TABLE_RESTITUTION = 0.86;
 export const WINNING_SCORE = 11;
 
-export const SWING_WINDOW = 0.24;
-export const SLOW_MO_DURATION = 1.85;
+export const SWING_WINDOW = 0.28;
+export const SLOW_MO_DURATION = 1.75;
 export const SLOW_MO_SCALE = 0.22;
 
-// Super Udar qoidasi: ochko olib to'lish === to'pga teginish bilan to'lish * 2
+// Super / Boost qoidasi: ochko olib to'lish === to'pga teginish bilan to'lish * 2
 export const SUPER_HIT_CHARGE = 15;
 export const SUPER_POINT_CHARGE = SUPER_HIT_CHARGE * 2; // 30
 export const SUPER_MAX = 100;
+
+export const DEFAULT_BAT_STATS: BatStats = {
+  speed: 1.0,
+  spin: 1.0,
+  control: 1.0,
+};
 
 export type PlayerSide = "left" | "right";
 export type SwingKind = "power" | "soft" | "super";
 export type PlayPhase = "serve_ready" | "serve_flight" | "rally" | "point_over";
 export type BotDifficulty = "very_easy" | "easy" | "medium" | "hard" | "expert";
-export type SpinPreset = "normal" | "topspin" | "backspin" | "side_left" | "side_right";
+export type SpinPreset =
+  | "normal"
+  | "topspin"
+  | "backspin"
+  | "side_left"
+  | "side_right";
+
+export interface SwipeShotData {
+  aimZ?: number; // -1 .. 1 (stoldagi chap/o'ng nishon)
+  depthBias?: number; // -0.4 .. 0.4 (qisqa vs chuqur)
+  powerScale?: number; // 0.55 .. 1.45 (swipe tezligi)
+  topspinBias?: number; // -1 .. 1 (+ topspin, - kesma)
+  sideSpinInput?: number; // -1 .. 1 (egri swipe)
+}
+
+export interface AccuracyTarget {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+export interface SkittlePin {
+  id: number;
+  x: number;
+  z: number;
+  y: number;
+  knocked: boolean;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotX: number;
+  rotZ: number;
+}
 
 export interface BotProfile {
   label: string;
@@ -55,32 +95,32 @@ export interface BotProfile {
 export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
   very_easy: {
     label: "Very Easy",
-    description: "Juda sekin harakatlanadi va faqat yumshoq qaytaradi",
-    moveSpeed: 1.05,
-    reactionX: 0.28,
-    aimNoise: 0.15,
-    powerChance: 0.05,
+    description: "Wiff Waff darajasi: sekin va ravon qaytaradi",
+    moveSpeed: 1.15,
+    reactionX: 0.22,
+    aimNoise: 0.14,
+    powerChance: 0.08,
     superChance: 0,
     aimCounterOffset: 0,
-    serveDelay: 1.25,
-    spinSkill: 0,
+    serveDelay: 1.15,
+    spinSkill: 0.05,
   },
   easy: {
     label: "Easy",
-    description: "Sekinroq reaksiya va kichik xatoliklar bilan o'ynaydi",
-    moveSpeed: 1.45,
+    description: "Klub darajasi: sekinroq reaksiya va kichik kesmalar",
+    moveSpeed: 1.5,
     reactionX: -0.05,
     aimNoise: 0.085,
     powerChance: 0.25,
     superChance: 0.15,
     aimCounterOffset: 0.15,
-    serveDelay: 1.05,
-    spinSkill: 0.2,
+    serveDelay: 1.0,
+    spinSkill: 0.22,
   },
   medium: {
     label: "Medium",
-    description: "Muvozanatli tezlik, yengil burash va o'rtacha aniqlik",
-    moveSpeed: 1.95,
+    description: "Muvozanatli tezlik, topspin va o'rtacha aniqlik",
+    moveSpeed: 2.0,
     reactionX: -0.55,
     aimNoise: 0.04,
     powerChance: 0.55,
@@ -91,25 +131,26 @@ export const BOT_PROFILES: Record<BotDifficulty, BotProfile> = {
   },
   hard: {
     label: "Hard",
-    description: "Tezkor reaksiya, burchaklarga kuchli va burilgan zarbalar",
-    moveSpeed: 2.55,
+    description: "Milliy liga: tezkor reaksiya va burchakli egri zarbalar",
+    moveSpeed: 2.65,
     reactionX: -1.45,
     aimNoise: 0.015,
     powerChance: 0.8,
     superChance: 0.75,
-    aimCounterOffset: 0.65,
+    aimCounterOffset: 0.68,
     serveDelay: 0.65,
-    spinSkill: 0.8,
+    spinSkill: 0.82,
   },
   expert: {
     label: "Expert",
-    description: "Pro daraja: to'pni oldindan bashorat qiladi, kuchli burash va Super Udar",
-    moveSpeed: 3.25,
-    reactionX: -1.8,
+    description:
+      "Kao Jianjun Boss darajasi: pro bashorat, kuchli sidespin va smash",
+    moveSpeed: 3.35,
+    reactionX: -1.85,
     aimNoise: 0.003,
-    powerChance: 0.9,
+    powerChance: 0.92,
     superChance: 1.0,
-    aimCounterOffset: 0.9,
+    aimCounterOffset: 0.92,
     serveDelay: 0.45,
     spinSkill: 1.0,
   },
@@ -126,7 +167,10 @@ export type SoundEvent =
   | "net_hit"
   | "point_left"
   | "point_right"
-  | "let_serve";
+  | "let_serve"
+  | "pin_hit"
+  | "target_hit"
+  | "target_bullseye";
 
 export interface GameState {
   ballX: number;
@@ -142,14 +186,17 @@ export interface GameState {
   leftPaddleZ: number;
   rightPaddleX: number;
   rightPaddleZ: number;
-  leftPaddleTilt: number; // -1 (kesma/backspin) .. +1 (topspin)
+  leftPaddleTilt: number;
   rightPaddleTilt: number;
   leftSwingTimer: number;
   rightSwingTimer: number;
   leftSwingKind: SwingKind;
   rightSwingKind: SwingKind;
+  leftPendingSwipe: SwipeShotData | null;
+  rightPendingSwipe: SwipeShotData | null;
   leftSuper: number;
   rightSuper: number;
+  boostEnabled: boolean;
   superShotActive: boolean;
   leftScore: number;
   rightScore: number;
@@ -169,7 +216,16 @@ export interface GameState {
   serveBotTimer: number;
   lastEventText: string;
   spinLabel: string;
+  shotCallout: string;
   winner: PlayerSide | null;
+  miniGame: MiniGameId;
+  arcadeScore: number;
+  arcadeStreak: number;
+  arcadeBestStreak: number;
+  arcadeBallsLeft: number;
+  accuracyTarget: AccuracyTarget | null;
+  skittlesPins: SkittlePin[];
+  halfTableLane: "left" | "right";
 }
 
 export interface StepResult {
@@ -187,7 +243,7 @@ export const clampPaddleX = (x: number, side: PlayerSide): number => {
 
 export const clampTilt = (t: number): number => Math.max(-1, Math.min(1, t));
 
-const clampSpin = (s: number): number => Math.max(-52, Math.min(52, s));
+const clampSpin = (s: number): number => Math.max(-56, Math.min(56, s));
 
 export const describeSpin = (
   ballVX: number,
@@ -196,18 +252,14 @@ export const describeSpin = (
 ): string => {
   const dir = ballVX >= 0 ? 1 : -1;
   const topspin = -dir * spinZ;
-  if (Math.abs(spinY) > 18 && Math.abs(spinY) >= Math.abs(topspin)) {
-    return spinY > 0 ? "🌀 Chapga burish" : "🌀 O'ngga burish";
+  if (Math.abs(spinY) > 16 && Math.abs(spinY) >= Math.abs(topspin)) {
+    return spinY > 0 ? "🌀 Chap egri (Curve)" : "🌀 O'ng egri (Curve)";
   }
   if (topspin > 16) return "🔥 Topspin";
-  if (topspin < -12) return "❄️ Kesma (Backspin)";
+  if (topspin < -11) return "❄️ Kesma (Slice)";
   return "Tekis";
 };
 
-/**
- * ITTF qoidasi: har bir o'yinchi ketma-ket 2 marta uzatadi;
- * 10:10 (Deuce) dan boshlab har 1 ochkoda almashadi.
- */
 export const computeCurrentServer = (
   leftScore: number,
   rightScore: number,
@@ -234,16 +286,76 @@ export const getSetWinner = (
   return null;
 };
 
-// Backwards-compatible alias
 export const getMatchWinner = getSetWinner;
+
+export const createSkittleRack = (): SkittlePin[] => {
+  const pins: SkittlePin[] = [];
+  let id = 1;
+  // Klassik 4-row uchburchak (1-2-3-4) raqib stolining orqa qismida
+  const baseRows = [
+    { x: 0.72, zs: [0] },
+    { x: 0.86, zs: [-0.11, 0.11] },
+    { x: 1.0, zs: [-0.22, 0, 0.22] },
+    { x: 1.14, zs: [-0.33, -0.11, 0.11, 0.33] },
+  ];
+  for (const row of baseRows) {
+    for (const z of row.zs) {
+      pins.push({
+        id: id++,
+        x: row.x,
+        z,
+        y: TABLE_SURFACE_Y,
+        knocked: false,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rotX: 0,
+        rotZ: 0,
+      });
+    }
+  }
+  return pins;
+};
+
+export const createNextAccuracyTarget = (seed = 1): AccuracyTarget => {
+  const pseudo1 = Math.abs(Math.sin(seed * 12.9898 + 4.1414) * 43758.5453) % 1;
+  const pseudo2 = Math.abs(Math.sin(seed * 78.233 + 1.919) * 19341.231) % 1;
+  return {
+    x: 0.36 + pseudo1 * 0.82,
+    z: (pseudo2 * 2 - 1) * 0.48,
+    radius: 0.24,
+  };
+};
+
+export interface InitialStateOptions {
+  boostEnabled?: boolean;
+  miniGame?: MiniGameId;
+}
 
 export const initialGameState = (
   firstServer: PlayerSide = "left",
-  bestOf: 1 | 3 = 1
+  bestOf: 1 | 3 = 1,
+  options: InitialStateOptions = {}
 ): GameState => {
-  const startX = firstServer === "left" ? -PADDLE_X_OFFSET : PADDLE_X_OFFSET;
+  const miniGame = options.miniGame ?? "none";
+  const boostEnabled =
+    miniGame !== "none" ? false : (options.boostEnabled ?? true);
+  const resolvedFirstServer: PlayerSide =
+    miniGame !== "none" ? "right" : firstServer;
+  const startX =
+    resolvedFirstServer === "left" ? -PADDLE_X_OFFSET : PADDLE_X_OFFSET;
+
+  const ballsLeft =
+    miniGame === "accuracy"
+      ? 8
+      : miniGame === "skittles"
+        ? 10
+        : miniGame === "half_table"
+          ? 3
+          : 0;
+
   return {
-    ballX: startX + (firstServer === "left" ? 0.14 : -0.14),
+    ballX: startX + (resolvedFirstServer === "left" ? 0.14 : -0.14),
     ballY: TABLE_SURFACE_Y + 0.22,
     ballZ: 0,
     ballVX: 0,
@@ -262,17 +374,20 @@ export const initialGameState = (
     rightSwingTimer: 0,
     leftSwingKind: "power",
     rightSwingKind: "power",
+    leftPendingSwipe: null,
+    rightPendingSwipe: null,
     leftSuper: 0,
     rightSuper: 0,
+    boostEnabled,
     superShotActive: false,
     leftScore: 0,
     rightScore: 0,
     leftSets: 0,
     rightSets: 0,
-    bestOf,
+    bestOf: miniGame !== "none" ? 1 : bestOf,
     currentSet: 1,
-    firstServer,
-    currentServer: firstServer,
+    firstServer: resolvedFirstServer,
+    currentServer: resolvedFirstServer,
     phase: "serve_ready",
     lastHitter: null,
     serverSideBounces: 0,
@@ -280,13 +395,29 @@ export const initialGameState = (
     rallyBouncesOnTarget: 0,
     touchedNetOnServe: false,
     pointPauseTimer: 0,
-    serveBotTimer: 0.9,
+    serveBotTimer: miniGame !== "none" ? 0.55 : 0.9,
     lastEventText:
-      firstServer === "left"
-        ? "Chap o'yinchi uzatadi"
-        : "O'ng o'yinchi uzatadi",
+      miniGame === "accuracy"
+        ? "🎯 Wiff Waff to'p tashlaydi — halqalarga urib ochko yig'ing!"
+        : miniGame === "skittles"
+          ? "🎳 Keglilarga qarab swipe qiling!"
+          : miniGame === "half_table"
+            ? "🟦 Faqat yorug' yarim maydonga tushiring!"
+            : resolvedFirstServer === "left"
+              ? "Sizning uzatishingiz!"
+              : "Raqib uzatadi",
     spinLabel: "Tekis",
+    shotCallout: "",
     winner: null,
+    miniGame,
+    arcadeScore: 0,
+    arcadeStreak: 0,
+    arcadeBestStreak: 0,
+    arcadeBallsLeft: ballsLeft,
+    accuracyTarget:
+      miniGame === "accuracy" ? createNextAccuracyTarget(1) : null,
+    skittlesPins: miniGame === "skittles" ? createSkittleRack() : [],
+    halfTableLane: "left",
   };
 };
 
@@ -296,11 +427,10 @@ const prepareNextServe = (
   rightScore: number,
   reasonText: string
 ): GameState => {
-  const nextServer = computeCurrentServer(
-    leftScore,
-    rightScore,
-    state.firstServer
-  );
+  const nextServer: PlayerSide =
+    state.miniGame !== "none"
+      ? "right"
+      : computeCurrentServer(leftScore, rightScore, state.firstServer);
   const serveX = nextServer === "left" ? -PADDLE_X_OFFSET : PADDLE_X_OFFSET;
 
   return {
@@ -314,6 +444,8 @@ const prepareNextServe = (
     spinX: 0,
     spinY: 0,
     spinZ: 0,
+    leftPendingSwipe: null,
+    rightPendingSwipe: null,
     superShotActive: false,
     leftScore,
     rightScore,
@@ -325,7 +457,7 @@ const prepareNextServe = (
     rallyBouncesOnTarget: 0,
     touchedNetOnServe: false,
     pointPauseTimer: 0,
-    serveBotTimer: 0.85,
+    serveBotTimer: state.miniGame !== "none" ? 0.5 : 0.85,
     lastEventText: reasonText,
     spinLabel: "Tekis",
   };
@@ -335,25 +467,42 @@ export const triggerPaddleSwing = (
   state: GameState,
   side: PlayerSide,
   kind: SwingKind,
-  sideSpinBias = 0
+  sideSpinBias = 0,
+  swipeData?: SwipeShotData
 ): GameState => {
   const meter = side === "left" ? state.leftSuper : state.rightSuper;
   const resolvedKind: SwingKind =
-    kind === "super" && meter < SUPER_MAX ? "power" : kind;
+    kind === "super" && (!state.boostEnabled || meter < SUPER_MAX)
+      ? "power"
+      : kind;
+
+  const mergedSwipe: SwipeShotData | null = swipeData
+    ? { ...swipeData }
+    : sideSpinBias !== 0
+      ? { sideSpinInput: sideSpinBias }
+      : null;
 
   if (side === "left") {
     return {
       ...state,
       leftSwingTimer: SWING_WINDOW,
       leftSwingKind: resolvedKind,
+      leftPendingSwipe: mergedSwipe,
       leftPaddleTilt:
-        sideSpinBias !== 0 ? state.leftPaddleTilt : state.leftPaddleTilt,
+        swipeData?.topspinBias !== undefined
+          ? clampTilt(swipeData.topspinBias)
+          : state.leftPaddleTilt,
     };
   }
   return {
     ...state,
     rightSwingTimer: SWING_WINDOW,
     rightSwingKind: resolvedKind,
+    rightPendingSwipe: mergedSwipe,
+    rightPaddleTilt:
+      swipeData?.topspinBias !== undefined
+        ? clampTilt(swipeData.topspinBias)
+        : state.rightPaddleTilt,
   };
 };
 
@@ -370,12 +519,11 @@ const computeBallisticShot = (
 ) => {
   const dir = targetX > fromX ? 1 : -1;
   const distX = Math.max(0.45, Math.abs(targetX - fromX));
-  let speedX = Math.max(2.2, Math.min(7.2, flightSpeedX));
+  let speedX = Math.max(2.2, Math.min(7.8, flightSpeedX));
   let t = distX / speedX;
 
-  // Magnus kuchini hisobga olib vertikal va gorizontal tezlikni moslash
   const effGravity = GRAVITY - spinZ * (dir * speedX) * MAGNUS_COEFF;
-  const safeGravity = Math.max(4.5, Math.min(13.5, effGravity));
+  const safeGravity = Math.max(4.4, Math.min(13.8, effGravity));
 
   const tNet = Math.abs(0 - fromX) / speedX;
   const minPeakClearance = NET_TOP_Y + BALL_RADIUS + netClearanceOffset;
@@ -385,13 +533,13 @@ const computeBallisticShot = (
   const yAtNet = fromY + vy * tNet - 0.5 * safeGravity * tNet * tNet;
   if (yAtNet < minPeakClearance) {
     const boost = (minPeakClearance - yAtNet) / Math.max(0.1, tNet);
-    vy += boost + 0.14;
+    vy += boost + 0.13;
     speedX *= 0.94;
   }
 
   t = distX / speedX;
-  // Sidespin Magnus burilishini qisman oldindan qo'shib, qolgan qismini havoda burish
-  const vz = (targetZ - fromZ) / t + (spinY * dir * speedX * MAGNUS_COEFF * t) * 0.18;
+  const vz =
+    (targetZ - fromZ) / t + spinY * dir * speedX * MAGNUS_COEFF * t * 0.16;
 
   return {
     ballVX: dir * speedX,
@@ -405,7 +553,9 @@ export const launchServe = (
   side: PlayerSide,
   aimBias = 0,
   kind: SwingKind = "power",
-  sideSpinInput = 0
+  sideSpinInput = 0,
+  swipeData?: SwipeShotData,
+  batStats: BatStats = DEFAULT_BAT_STATS
 ): StepResult => {
   if (
     state.phase !== "serve_ready" ||
@@ -416,7 +566,8 @@ export const launchServe = (
   }
 
   const meter = side === "left" ? state.leftSuper : state.rightSuper;
-  const isSuper = kind === "super" && meter >= SUPER_MAX;
+  const isSuper =
+    state.boostEnabled && kind === "super" && meter >= SUPER_MAX;
   const resolvedKind: SwingKind = isSuper
     ? "super"
     : kind === "soft"
@@ -427,7 +578,18 @@ export const launchServe = (
   const paddleX = side === "left" ? state.leftPaddleX : state.rightPaddleX;
   const paddleZ = side === "left" ? state.leftPaddleZ : state.rightPaddleZ;
   const paddleTilt =
-    side === "left" ? state.leftPaddleTilt : state.rightPaddleTilt;
+    swipeData?.topspinBias !== undefined
+      ? clampTilt(swipeData.topspinBias)
+      : side === "left"
+        ? state.leftPaddleTilt
+        : state.rightPaddleTilt;
+
+  const resolvedAim =
+    swipeData?.aimZ !== undefined ? swipeData.aimZ : aimBias;
+  const resolvedSideSpin =
+    swipeData?.sideSpinInput !== undefined
+      ? swipeData.sideSpinInput
+      : sideSpinInput;
 
   const startX = paddleX + dir * 0.14;
   const startY = TABLE_SURFACE_Y + 0.24;
@@ -435,10 +597,12 @@ export const launchServe = (
 
   const ownBounceX = resolvedKind === "soft" ? -dir * 0.55 : -dir * 0.7;
   const ownBounceZ = Math.max(
-    -TABLE_HALF_WIDTH + 0.16,
-    Math.min(TABLE_HALF_WIDTH - 0.16, paddleZ * 0.5 + aimBias * 0.25)
+    -TABLE_HALF_WIDTH + 0.14,
+    Math.min(TABLE_HALF_WIDTH - 0.14, paddleZ * 0.35 + resolvedAim * 0.42)
   );
-  const flightTimeToOwn = resolvedKind === "soft" ? 0.26 : 0.21;
+  const flightTimeToOwn =
+    (resolvedKind === "soft" ? 0.26 : 0.21) /
+    Math.max(0.85, Math.min(1.2, side === "left" ? batStats.speed : 1));
   const vx = (ownBounceX - startX) / flightTimeToOwn;
   const vz = (ownBounceZ - startZ) / flightTimeToOwn;
   const vy =
@@ -448,21 +612,23 @@ export const launchServe = (
       0.5 * GRAVITY * flightTimeToOwn * flightTimeToOwn) /
     flightTimeToOwn;
 
+  const spinMult = side === "left" ? batStats.spin : 1;
   const topspin =
-    (resolvedKind === "super" ? 26 : resolvedKind === "soft" ? -8 : 12) +
-    paddleTilt * 24;
+    ((resolvedKind === "super" ? 26 : resolvedKind === "soft" ? -8 : 12) +
+      paddleTilt * 24) *
+    spinMult;
   const spinZ = clampSpin(-dir * topspin);
-  const spinY = clampSpin(-dir * sideSpinInput * 26);
+  const spinY = clampSpin(-dir * resolvedSideSpin * 28 * spinMult);
   const spinX = clampSpin(spinY * 0.35);
 
   const nextLeftSuper =
-    side === "left"
+    side === "left" && state.boostEnabled
       ? isSuper
         ? 0
         : Math.min(SUPER_MAX, state.leftSuper + SUPER_HIT_CHARGE)
       : state.leftSuper;
   const nextRightSuper =
-    side === "right"
+    side === "right" && state.boostEnabled
       ? isSuper
         ? 0
         : Math.min(SUPER_MAX, state.rightSuper + SUPER_HIT_CHARGE)
@@ -481,6 +647,15 @@ export const launchServe = (
           ? "paddle_right_soft"
           : "paddle_right_power";
 
+  const callout =
+    side === "left"
+      ? isSuper
+        ? "⚡ BOOST SERVE!"
+        : Math.abs(resolvedSideSpin) > 0.45
+          ? "🌀 CURVE SERVE!"
+          : ""
+      : "";
+
   return {
     state: {
       ...state,
@@ -497,6 +672,8 @@ export const launchServe = (
       rightSwingTimer: side === "right" ? SWING_WINDOW : state.rightSwingTimer,
       leftSwingKind: side === "left" ? resolvedKind : state.leftSwingKind,
       rightSwingKind: side === "right" ? resolvedKind : state.rightSwingKind,
+      leftPendingSwipe: side === "left" && swipeData ? swipeData : null,
+      rightPendingSwipe: side === "right" && swipeData ? swipeData : null,
       leftSuper: nextLeftSuper,
       rightSuper: nextRightSuper,
       superShotActive: isSuper,
@@ -507,14 +684,50 @@ export const launchServe = (
       rallyBouncesOnTarget: 0,
       touchedNetOnServe: false,
       lastEventText: isSuper
-        ? "⚡ SUPER UZATISH!"
+        ? "⚡ SUPER BOOST UZATISH!"
         : resolvedKind === "soft"
           ? "Sekin uzatish amalga oshirildi"
           : "Tezkor uzatish!",
       spinLabel: describeSpin(vx, spinY, spinZ),
+      shotCallout: callout,
     },
     events: [soundEv],
   };
+};
+
+/**
+ * Table Tennis Touch uslubidagi aqlli footwork yordamchisi:
+ * To'p kelayotganda raketkani to'p yo'nalishiga yumshoq moslashtiradi,
+ * lekin hech qachon o'yinchi o'rniga avto-zarba bermaydi (swipe/click shart!).
+ */
+export const computeAutoAssistPaddleZ = (
+  state: GameState,
+  side: PlayerSide,
+  currentZ: number,
+  dt: number,
+  strength = 1.0
+): number => {
+  if (strength <= 0) return currentZ;
+  const comingToMe =
+    (side === "left" && state.ballVX < -0.15) ||
+    (side === "right" && state.ballVX > 0.15);
+
+  let targetZ = 0;
+  if (comingToMe) {
+    const px = side === "left" ? state.leftPaddleX : state.rightPaddleX;
+    const t = Math.min(0.42, Math.abs(px - state.ballX) / Math.max(1.0, Math.abs(state.ballVX)));
+    const curveShift = -state.spinY * state.ballVX * MAGNUS_COEFF * 0.4 * t * t;
+    targetZ = clampPaddleZ(state.ballZ + state.ballVZ * t * 0.72 + curveShift);
+  } else if (state.phase === "serve_ready" && state.currentServer === side) {
+    return currentZ;
+  } else {
+    targetZ = state.ballZ * 0.25;
+  }
+
+  const diff = targetZ - currentZ;
+  const maxStep = 3.2 * strength * dt;
+  if (Math.abs(diff) <= maxStep) return targetZ;
+  return clampPaddleZ(currentZ + Math.sign(diff) * maxStep);
 };
 
 export const updateBotPaddle3D = (
@@ -527,36 +740,53 @@ export const updateBotPaddle3D = (
   const curX = botSide === "left" ? state.leftPaddleX : state.rightPaddleX;
   const curZ = botSide === "left" ? state.leftPaddleZ : state.rightPaddleZ;
 
+  // Skittles rejimida robot keglilarni to'sib qo'ymaydi — chetda turadi!
+  if (state.miniGame === "skittles" && state.phase === "rally") {
+    const idleZ = 0.85;
+    const step = 2.6 * dt;
+    const nextZ =
+      Math.abs(idleZ - curZ) <= step
+        ? idleZ
+        : curZ + Math.sign(idleZ - curZ) * step;
+    return { x: clampPaddleX(curX, botSide), z: clampPaddleZ(nextZ), tilt: 0, swingKind: null };
+  }
+
+  const isArcadeRally =
+    state.miniGame === "accuracy" || state.miniGame === "half_table";
+  const effectiveSpeed = isArcadeRally ? 3.2 : profile.moveSpeed;
+  const effectiveNoise = isArcadeRally ? 0.01 : profile.aimNoise;
+
   const comingToBot =
     (botSide === "right" && state.ballVX > 0) ||
     (botSide === "left" && state.ballVX < 0);
 
   const shouldTrack =
     comingToBot &&
-    (botSide === "right"
-      ? state.ballX >= profile.reactionX
-      : state.ballX <= -profile.reactionX);
+    (isArcadeRally ||
+      (botSide === "right"
+        ? state.ballX >= profile.reactionX
+        : state.ballX <= -profile.reactionX));
 
   let desiredZ = 0;
   if (state.phase === "serve_ready" && state.currentServer === botSide) {
-    desiredZ = 0.28 * Math.sin(Date.now() * 0.002);
+    desiredZ = state.miniGame !== "none" ? 0 : 0.28 * Math.sin(Date.now() * 0.002);
   } else if (shouldTrack) {
     const timeToBot =
       Math.abs(curX - state.ballX) / Math.max(0.8, Math.abs(state.ballVX));
-    // Hard/Expert botlar sidespin burilishini ham taxmin qiladi
-    const curveShift = -state.spinY * state.ballVX * MAGNUS_COEFF * 0.5 * timeToBot * timeToBot;
+    const curveShift =
+      -state.spinY * state.ballVX * MAGNUS_COEFF * 0.5 * timeToBot * timeToBot;
     const predictedZ =
-      difficulty === "hard" || difficulty === "expert"
+      isArcadeRally || difficulty === "hard" || difficulty === "expert"
         ? state.ballZ +
           state.ballVZ * Math.min(0.45, timeToBot * 0.65) +
           curveShift * 0.5
         : state.ballZ;
-    const wobble = Math.sin(Date.now() * 0.0035) * profile.aimNoise;
+    const wobble = Math.sin(Date.now() * 0.0035) * effectiveNoise;
     desiredZ = clampPaddleZ(predictedZ + wobble);
   }
 
   const dz = desiredZ - curZ;
-  const maxStep = profile.moveSpeed * dt;
+  const maxStep = effectiveSpeed * dt;
   const nextZ =
     Math.abs(dz) <= maxStep ? desiredZ : curZ + Math.sign(dz) * maxStep;
 
@@ -571,19 +801,27 @@ export const updateBotPaddle3D = (
     comingToBot &&
     botTimer <= 0 &&
     Math.abs(state.ballX - curX) <= PADDLE_HIT_REACH_X &&
-    Math.abs(state.ballZ - nextZ) <= PADDLE_HIT_HALF_WIDTH
+    Math.abs(state.ballZ - nextZ) <=
+      (isArcadeRally ? PADDLE_HIT_HALF_WIDTH * 1.4 : PADDLE_HIT_HALF_WIDTH)
   ) {
-    if (botSuper >= SUPER_MAX && Math.random() < profile.superChance) {
+    if (isArcadeRally) {
+      swingKind = "soft";
+    } else if (
+      state.boostEnabled &&
+      botSuper >= SUPER_MAX &&
+      Math.random() < profile.superChance
+    ) {
       swingKind = "super";
     } else {
       swingKind = Math.random() < profile.powerChance ? "power" : "soft";
     }
   }
 
-  const botTilt =
-    profile.spinSkill *
-    (swingKind === "soft" ? -0.65 : 0.75) *
-    (Math.sin(Date.now() * 0.002) > -0.3 ? 1 : -0.5);
+  const botTilt = isArcadeRally
+    ? 0.1
+    : profile.spinSkill *
+      (swingKind === "soft" ? -0.65 : 0.75) *
+      (Math.sin(Date.now() * 0.002) > -0.3 ? 1 : -0.5);
 
   return {
     x: clampPaddleX(curX, botSide),
@@ -600,13 +838,51 @@ export const stepPhysics = (
   rightPaddleVZ = 0,
   botRightDifficulty?: BotDifficulty,
   leftSideSpinInput = 0,
-  rightSideSpinInput = 0
+  rightSideSpinInput = 0,
+  leftBatStats: BatStats = DEFAULT_BAT_STATS
 ): StepResult => {
   const dt = Math.min(0.033, Math.max(0.001, dtRaw));
   const events: SoundEvent[] = [];
 
   let leftSwingTimer = Math.max(0, state.leftSwingTimer - dt);
   let rightSwingTimer = Math.max(0, state.rightSwingTimer - dt);
+
+  // Kegli (Skittles) ag'darilgan zarrachalar animatsiyasini yangilash
+  let skittlesPins = state.skittlesPins;
+  if (state.miniGame === "skittles" && skittlesPins.length > 0) {
+    let changed = false;
+    const updated = skittlesPins.map((pin) => {
+      if (!pin.knocked) return pin;
+      if (pin.y < -0.5) return pin;
+      changed = true;
+      const ny = pin.y + pin.vy * dt;
+      const nvy = pin.vy - GRAVITY * 0.9 * dt;
+      const nx = pin.x + pin.vx * dt;
+      const nz = pin.z + pin.vz * dt;
+      const overTbl =
+        Math.abs(nx) <= TABLE_HALF_LENGTH && Math.abs(nz) <= TABLE_HALF_WIDTH;
+      let resolvedY = ny;
+      let resolvedVY = nvy;
+      if (overTbl && resolvedY < TABLE_SURFACE_Y) {
+        resolvedY = TABLE_SURFACE_Y;
+        resolvedVY = Math.abs(nvy) * 0.25;
+      }
+      return {
+        ...pin,
+        x: nx,
+        y: resolvedY,
+        z: nz,
+        vx: pin.vx * 0.98,
+        vy: resolvedVY,
+        vz: pin.vz * 0.98,
+        rotX: pin.rotX + pin.vz * dt * 6.5,
+        rotZ: pin.rotZ - pin.vx * dt * 6.5,
+      };
+    });
+    if (changed) {
+      skittlesPins = updated;
+    }
+  }
 
   if (state.phase === "point_over") {
     const dtSlow = dt * SLOW_MO_SCALE;
@@ -633,6 +909,7 @@ export const stepPhysics = (
       return {
         state: {
           ...state,
+          skittlesPins,
           ballX,
           ballY,
           ballZ,
@@ -653,6 +930,7 @@ export const stepPhysics = (
         state: prepareNextServe(
           {
             ...state,
+            skittlesPins,
             leftSwingTimer,
             rightSwingTimer,
           },
@@ -667,6 +945,7 @@ export const stepPhysics = (
     return {
       state: {
         ...state,
+        skittlesPins,
         ballX,
         ballY,
         ballZ,
@@ -682,7 +961,10 @@ export const stepPhysics = (
   }
 
   if (state.winner) {
-    return { state: { ...state, leftSwingTimer, rightSwingTimer }, events };
+    return {
+      state: { ...state, skittlesPins, leftSwingTimer, rightSwingTimer },
+      events,
+    };
   }
 
   if (state.phase === "serve_ready") {
@@ -694,6 +976,7 @@ export const stepPhysics = (
     return {
       state: {
         ...state,
+        skittlesPins,
         ballX: serveX + (state.currentServer === "left" ? 0.14 : -0.14),
         ballY: TABLE_SURFACE_Y + 0.22 + bob,
         ballZ: serveZ,
@@ -724,11 +1007,18 @@ export const stepPhysics = (
     receiverSideBounces,
     rallyBouncesOnTarget,
     touchedNetOnServe,
+    arcadeScore,
+    arcadeStreak,
+    arcadeBestStreak,
+    arcadeBallsLeft,
+    accuracyTarget,
+    halfTableLane,
+    shotCallout,
   } = state;
 
   const prevX = ballX;
 
-  // Haqiqiy 3D Magnus kuchi (burilgan to'p havoda egiladi va pastga/yuqoriga tortiladi!)
+  // Haqiqiy 3D Magnus kuchi
   const magAX = (spinY * ballVZ - spinZ * ballVY) * MAGNUS_COEFF;
   const magAY = (spinZ * ballVX - spinX * ballVZ) * MAGNUS_COEFF;
   const magAZ = (spinX * ballVY - spinY * ballVX) * MAGNUS_COEFF;
@@ -750,15 +1040,52 @@ export const stepPhysics = (
   ballZ += ballVZ * dt;
 
   const awardPoint = (winnerSide: PlayerSide, reason: string): StepResult => {
+    if (state.miniGame !== "none") {
+      const nextBalls = Math.max(0, arcadeBallsLeft - 1);
+      const finished = nextBalls <= 0;
+      const nextStreak = winnerSide === "left" ? arcadeStreak : 0;
+      return {
+        state: {
+          ...state,
+          skittlesPins,
+          accuracyTarget,
+          halfTableLane,
+          arcadeScore,
+          arcadeStreak: nextStreak,
+          arcadeBestStreak,
+          arcadeBallsLeft: nextBalls,
+          shotCallout,
+          ballX,
+          ballY,
+          ballZ,
+          ballVX,
+          ballVY,
+          ballVZ,
+          spinX,
+          spinY,
+          spinZ,
+          leftSwingTimer,
+          rightSwingTimer,
+          phase: "point_over",
+          pointPauseTimer: finished ? 0.6 : 0.7,
+          lastEventText: finished
+            ? `🏁 Mini-o'yin yakunlandi! Natija: ${arcadeScore} ball`
+            : `${reason} (Qoldi: ${nextBalls})`,
+          winner: finished ? "left" : null,
+        },
+        events,
+      };
+    }
+
     let leftScore = state.leftScore + (winnerSide === "left" ? 1 : 0);
     let rightScore = state.rightScore + (winnerSide === "right" ? 1 : 0);
 
     const nextLeftSuper =
-      winnerSide === "left"
+      state.boostEnabled && winnerSide === "left"
         ? Math.min(SUPER_MAX, leftSuper + SUPER_POINT_CHARGE)
         : leftSuper;
     const nextRightSuper =
-      winnerSide === "right"
+      state.boostEnabled && winnerSide === "right"
         ? Math.min(SUPER_MAX, rightSuper + SUPER_POINT_CHARGE)
         : rightSuper;
 
@@ -780,7 +1107,6 @@ export const stepPhysics = (
       if (leftSets >= setsNeeded || rightSets >= setsNeeded) {
         matchWinner = setWinner;
       } else {
-        // Keyingi setga o'tish (ITTF bo'yicha birinchi uzatuvchi almashadi)
         currentSet += 1;
         leftScore = 0;
         rightScore = 0;
@@ -792,6 +1118,7 @@ export const stepPhysics = (
     return {
       state: {
         ...state,
+        skittlesPins,
         ballX,
         ballY,
         ballZ,
@@ -812,6 +1139,8 @@ export const stepPhysics = (
         rightSets,
         currentSet,
         firstServer,
+        shotCallout:
+          winnerSide === "left" ? "OCHKO! ⭐" : shotCallout,
         phase: "point_over",
         pointPauseTimer: SLOW_MO_DURATION,
         lastEventText: finalReason,
@@ -820,6 +1149,46 @@ export const stepPhysics = (
       events,
     };
   };
+
+  // Skittles (Kegli) bilan to'qnashuv (faqat o'yinchi tarafidan urilganda)
+  if (
+    state.miniGame === "skittles" &&
+    phase === "rally" &&
+    lastHitter === "left" &&
+    ballY <= TABLE_SURFACE_Y + 0.16
+  ) {
+    let anyHit = false;
+    skittlesPins = skittlesPins.map((pin) => {
+      if (pin.knocked) return pin;
+      const dx = pin.x - ballX;
+      const dz = pin.z - ballZ;
+      if (dx * dx + dz * dz <= 0.088 * 0.088) {
+        anyHit = true;
+        arcadeStreak += 1;
+        arcadeBestStreak = Math.max(arcadeBestStreak, arcadeStreak);
+        const pts = 120 + arcadeStreak * 30;
+        arcadeScore += pts;
+        shotCallout = `🎳 +${pts}`;
+        events.push("pin_hit");
+        return {
+          ...pin,
+          knocked: true,
+          vx: Math.max(1.2, Math.abs(ballVX) * 0.55),
+          vy: 1.35 + Math.random() * 0.5,
+          vz: ballVZ * 0.65 + (dz >= 0 ? 0.5 : -0.5),
+        };
+      }
+      return pin;
+    });
+
+    if (anyHit && skittlesPins.every((p) => p.knocked)) {
+      arcadeScore += 400;
+      shotCallout = "🏆 BARCHA KEGLI! +400";
+      if (arcadeBallsLeft > 1) {
+        skittlesPins = createSkittleRack();
+      }
+    }
+  }
 
   // 1. To'r bilan to'qnashuv
   const crossedNet =
@@ -834,9 +1203,9 @@ export const stepPhysics = (
     ballY + BALL_RADIUS >= TABLE_SURFACE_Y
   ) {
     events.push("net_hit");
-    if (ballY >= NET_TOP_Y - 0.038) {
-      ballVX *= 0.58;
-      ballVY = Math.max(0.8, Math.abs(ballVY) * 0.4);
+    if (ballY >= NET_TOP_Y - 0.04) {
+      ballVX *= 0.6;
+      ballVY = Math.max(0.85, Math.abs(ballVY) * 0.42);
       ballX = ballVX >= 0 ? NET_THICKNESS + 0.01 : -NET_THICKNESS - 0.01;
       if (phase === "serve_flight") {
         touchedNetOnServe = true;
@@ -849,7 +1218,7 @@ export const stepPhysics = (
     }
   }
 
-  // 2. Stol yuzasiga urilish + Spin ta'siri
+  // 2. Stol yuzasiga urilish + Spin ta'siri + Mini-Game tekshiruvlari
   const onTableSurface =
     Math.abs(ballX) <= TABLE_HALF_LENGTH &&
     Math.abs(ballZ) <= TABLE_HALF_WIDTH;
@@ -858,7 +1227,7 @@ export const stepPhysics = (
     ballY = TABLE_SURFACE_Y + BALL_RADIUS;
 
     const dir = ballVX >= 0 ? 1 : -1;
-    const topspinAmt = -dir * spinZ; // >0 topspin, <0 backspin
+    const topspinAmt = -dir * spinZ;
 
     const bounceRestitution = Math.max(
       0.74,
@@ -886,16 +1255,25 @@ export const stepPhysics = (
         }
         const serveDir = state.currentServer === "left" ? 1 : -1;
         const speedX =
-          state.leftSwingKind === "super" || state.rightSwingKind === "super"
-            ? 4.6
-            : state.leftSwingKind === "soft" || state.rightSwingKind === "soft"
-              ? 2.55
-              : 3.35;
-        const targetX = serveDir * (speedX < 2.8 ? 0.62 : 0.9);
-        const targetZ = Math.max(
-          -TABLE_HALF_WIDTH + 0.14,
-          Math.min(TABLE_HALF_WIDTH - 0.14, ballZ + ballVZ * 0.35)
-        );
+          state.miniGame !== "none"
+            ? 3.1
+            : state.leftSwingKind === "super" || state.rightSwingKind === "super"
+              ? 4.7
+              : state.leftSwingKind === "soft" ||
+                  state.rightSwingKind === "soft"
+                ? 2.55
+                : 3.35;
+        const targetX =
+          state.miniGame !== "none"
+            ? serveDir * 0.72
+            : serveDir * (speedX < 2.8 ? 0.62 : 0.9);
+        const targetZ =
+          state.miniGame !== "none"
+            ? 0
+            : Math.max(
+                -TABLE_HALF_WIDTH + 0.14,
+                Math.min(TABLE_HALF_WIDTH - 0.14, ballZ + ballVZ * 0.35)
+              );
         const shot = computeBallisticShot(
           ballX,
           ballY,
@@ -926,6 +1304,7 @@ export const stepPhysics = (
             state: prepareNextServe(
               {
                 ...state,
+                skittlesPins,
                 leftSwingTimer,
                 rightSwingTimer,
                 leftSuper,
@@ -952,16 +1331,72 @@ export const stepPhysics = (
         const opp: PlayerSide = lastHitter === "left" ? "right" : "left";
         return awardPoint(opp, "Xato: to'p o'z maydoningizga tushdi");
       }
+
+      // Mini-O'yin natijasini tekshirish (o'yinchi raqib stoliga tushirganda!)
+      if (bouncedSide === "right" && lastHitter === "left" && rallyBouncesOnTarget === 0) {
+        if (state.miniGame === "accuracy" && accuracyTarget) {
+          const d = Math.hypot(
+            ballX - accuracyTarget.x,
+            ballZ - accuracyTarget.z
+          );
+          if (d <= accuracyTarget.radius) {
+            arcadeStreak += 1;
+            arcadeBestStreak = Math.max(arcadeBestStreak, arcadeStreak);
+            const mult = Math.min(4, 1 + Math.floor((arcadeStreak - 1) / 2));
+            const isBull = d <= accuracyTarget.radius * 0.38;
+            const basePts = isBull
+              ? 300
+              : d <= accuracyTarget.radius * 0.72
+                ? 150
+                : 75;
+            const gained = basePts * mult;
+            arcadeScore += gained;
+            shotCallout = isBull
+              ? `🎯 BULLSEYE +${gained}!`
+              : `🎯 +${gained} (${mult}x)`;
+            events.push(isBull ? "target_bullseye" : "target_hit");
+            accuracyTarget = createNextAccuracyTarget(
+              arcadeScore + arcadeStreak + Math.round(ballX * 100)
+            );
+          } else {
+            arcadeStreak = 0;
+            shotCallout = "Nishondan chetga";
+          }
+        } else if (state.miniGame === "half_table") {
+          const inLane =
+            halfTableLane === "left" ? ballZ <= 0.03 : ballZ >= -0.03;
+          if (!inLane) {
+            arcadeStreak = 0;
+            shotCallout = "❌ YORUG' YO'LAKDAN CHIQDI!";
+            return awardPoint("right", "❌ Yarim stol chizig'idan chiqdingiz!");
+          }
+          arcadeStreak += 1;
+          arcadeBestStreak = Math.max(arcadeBestStreak, arcadeStreak);
+          const gained = 100 + arcadeStreak * 25;
+          arcadeScore += gained;
+          if (arcadeStreak % 4 === 0) {
+            halfTableLane = halfTableLane === "left" ? "right" : "left";
+            shotCallout = `🔄 YO'LAK ALMASHTI! +${gained}`;
+          } else {
+            shotCallout = `🟦 +${gained} (${arcadeStreak}x)`;
+          }
+          events.push("target_hit");
+        }
+      }
+
       rallyBouncesOnTarget += 1;
       if (rallyBouncesOnTarget >= 2) {
         const scorer =
           lastHitter ?? (bouncedSide === "left" ? "right" : "left");
-        return awardPoint(scorer, "To'p 2 marta sakradi!");
+        return awardPoint(
+          scorer,
+          state.miniGame === "skittles" ? "Zarba bajarildi!" : "To'p 2 marta sakradi!"
+        );
       }
     }
   }
 
-  // 3. Raketka zarbasi + Raketkani burib to'pni aylantirish
+  // 3. Raketka zarbasi (Swipe + Bat Stats + Boost)
   const checkPaddleStrike = (side: PlayerSide): boolean => {
     if (lastHitter === side) return false;
     if (phase === "serve_flight") return false;
@@ -972,22 +1407,31 @@ export const stepPhysics = (
       side === "left" ? state.leftSwingKind : state.rightSwingKind;
     if (swingTimer <= 0) return false;
 
+    const controlFactor = side === "left" ? leftBatStats.control : 1;
+    const reachX = PADDLE_HIT_REACH_X * (0.94 + controlFactor * 0.14);
+    const halfWidth = PADDLE_HIT_HALF_WIDTH * (0.94 + controlFactor * 0.14);
+
     const px = side === "left" ? state.leftPaddleX : state.rightPaddleX;
     const pz = side === "left" ? state.leftPaddleZ : state.rightPaddleZ;
     const pVZ = side === "left" ? leftPaddleVZ : rightPaddleVZ;
     const tilt = side === "left" ? state.leftPaddleTilt : state.rightPaddleTilt;
-    const sideInput = side === "left" ? leftSideSpinInput : rightSideSpinInput;
+    const pendingSwipe =
+      side === "left" ? state.leftPendingSwipe : state.rightPendingSwipe;
+    const sideInput =
+      pendingSwipe?.sideSpinInput ??
+      (side === "left" ? leftSideSpinInput : rightSideSpinInput);
 
     const movingTowardPaddle = side === "left" ? ballVX < 0 : ballVX > 0;
     if (!movingTowardPaddle) return false;
 
-    const inX = Math.abs(ballX - px) <= PADDLE_HIT_REACH_X;
-    const inZ = Math.abs(ballZ - pz) <= PADDLE_HIT_HALF_WIDTH;
+    const inX = Math.abs(ballX - px) <= reachX;
+    const inZ = Math.abs(ballZ - pz) <= halfWidth;
     const inY = ballY >= PADDLE_HIT_MIN_Y && ballY <= PADDLE_HIT_MAX_Y;
     if (!inX || !inZ || !inY) return false;
 
     const meter = side === "left" ? leftSuper : rightSuper;
-    const isSuper = swingKind === "super" && meter >= SUPER_MAX;
+    const isSuper =
+      state.boostEnabled && swingKind === "super" && meter >= SUPER_MAX;
     const effectiveKind: SwingKind = isSuper
       ? "super"
       : swingKind === "soft"
@@ -995,46 +1439,71 @@ export const stepPhysics = (
         : "power";
 
     const dir = side === "left" ? 1 : -1;
-    const offsetZ = Math.max(
-      -1,
-      Math.min(1, (ballZ - pz) / PADDLE_HIT_HALF_WIDTH)
-    );
+    const batSpeed = side === "left" ? leftBatStats.speed : 1;
+    const batSpin = side === "left" ? leftBatStats.spin : 1;
+    const offsetZ = Math.max(-1, Math.min(1, (ballZ - pz) / halfWidth));
     const swingFactor = Math.min(1.5, Math.abs(pVZ) * 0.25);
 
-    // Yangi aylanishni hisoblash: raketka burilishi (tilt) + yon harakat (pVZ) + kiruvchi aylanish
+    const topspinBias = pendingSwipe?.topspinBias ?? tilt;
     const baseTopspin =
       effectiveKind === "super" ? 30 : effectiveKind === "soft" ? -8 : 14;
-    const incomingTopspin = dir * spinZ; // raqibning topspin/kesmasi qisman qaytadi
-    const nextTopspin = baseTopspin + tilt * 28 + incomingTopspin * 0.2;
+    const incomingTopspin = dir * spinZ;
+    const nextTopspin =
+      (baseTopspin + topspinBias * 28 + incomingTopspin * 0.2) * batSpin;
     const nextSpinZ = clampSpin(-dir * nextTopspin);
     const nextSpinY = clampSpin(
-      -dir * (pVZ * 9.5 + offsetZ * 10 + sideInput * 28)
+      -dir * (pVZ * 8.5 + offsetZ * 9 + sideInput * 30) * batSpin
     );
     const nextSpinX = clampSpin(nextSpinY * 0.35);
 
-    let speedX = 4.65 + swingFactor * 0.85;
+    const swipePower = pendingSwipe?.powerScale ?? 1.0;
+    const highBallSmash =
+      ballY >= TABLE_SURFACE_Y + 0.26 &&
+      effectiveKind !== "soft" &&
+      swipePower >= 1.08;
+
+    let speedX = (4.6 + swingFactor * 0.75) * swipePower * batSpeed;
     let targetX =
       dir *
-      (0.88 + Math.min(0.45, swingFactor * 0.28 + Math.abs(offsetZ) * 0.14));
-    let aimZ = ballZ + offsetZ * 0.65 + pVZ * 0.15;
-    let clearance = 0.035;
+      (0.88 +
+        Math.min(0.45, Math.abs(swipePower - 0.8) * 0.45) +
+        (pendingSwipe?.depthBias ?? 0));
+    targetX =
+      dir > 0
+        ? Math.max(0.35, Math.min(1.26, targetX))
+        : Math.min(-0.35, Math.max(-1.26, targetX));
+
+    let aimZ =
+      pendingSwipe?.aimZ !== undefined
+        ? pendingSwipe.aimZ * (TABLE_HALF_WIDTH - 0.1)
+        : ballZ + offsetZ * 0.65 + pVZ * 0.14;
+    let clearance = highBallSmash ? 0.025 : 0.036;
 
     if (effectiveKind === "soft") {
-      speedX = 2.75 + Math.abs(offsetZ) * 0.25;
-      targetX = dir * (0.58 + Math.abs(offsetZ) * 0.18);
-      aimZ = ballZ + offsetZ * 0.36 + pVZ * 0.08;
+      speedX = (2.75 + Math.abs(offsetZ) * 0.22) * Math.min(1.05, batSpeed);
+      if (pendingSwipe?.depthBias === undefined) {
+        targetX = dir * (0.58 + Math.abs(offsetZ) * 0.16);
+      }
+      if (pendingSwipe?.aimZ === undefined) {
+        aimZ = ballZ + offsetZ * 0.34 + pVZ * 0.08;
+      }
       clearance = 0.095;
     } else if (effectiveKind === "super") {
-      speedX = 6.4 + swingFactor * 0.6;
-      targetX = dir * (1.06 + Math.min(0.24, Math.abs(offsetZ) * 0.12));
-      aimZ = ballZ + offsetZ * 0.56 + pVZ * 0.12;
+      speedX = (6.35 + swingFactor * 0.5) * batSpeed;
+      targetX = dir * 1.12;
       clearance = 0.022;
     }
 
-    if (side === "right" && botRightDifficulty) {
+    if (side === "right" && state.miniGame !== "none") {
+      // Wiff Waff mini-o'yinlarda markazga qulay va barqaror qaytaradi
+      speedX = 2.75;
+      targetX = -0.85;
+      aimZ = 0;
+      clearance = 0.1;
+    } else if (side === "right" && botRightDifficulty) {
       const botProfile = BOT_PROFILES[botRightDifficulty];
       if (botProfile.aimCounterOffset > 0) {
-        const awayZ = state.leftPaddleZ >= 0 ? -0.56 : 0.56;
+        const awayZ = state.leftPaddleZ >= 0 ? -0.58 : 0.58;
         aimZ =
           aimZ * (1 - botProfile.aimCounterOffset) +
           awayZ * botProfile.aimCounterOffset;
@@ -1065,15 +1534,28 @@ export const stepPhysics = (
     superShotActive = isSuper;
 
     if (side === "left") {
+      if (isSuper) shotCallout = "⚡ BOOST SMASH!";
+      else if (highBallSmash) shotCallout = "💥 SMASH!";
+      else if (Math.abs(nextSpinY) > 18) shotCallout = "🌀 EGRI ZARBA!";
+      else if (nextTopspin > 22) shotCallout = "🔥 TOPSPIN!";
+      else if (nextTopspin < -10) shotCallout = "❄️ KESMA!";
+      else shotCallout = "";
+    }
+
+    if (side === "left") {
       leftSwingTimer = 0;
-      leftSuper = isSuper
-        ? 0
-        : Math.min(SUPER_MAX, leftSuper + SUPER_HIT_CHARGE);
+      if (state.boostEnabled) {
+        leftSuper = isSuper
+          ? 0
+          : Math.min(SUPER_MAX, leftSuper + SUPER_HIT_CHARGE);
+      }
     } else {
       rightSwingTimer = 0;
-      rightSuper = isSuper
-        ? 0
-        : Math.min(SUPER_MAX, rightSuper + SUPER_HIT_CHARGE);
+      if (state.boostEnabled) {
+        rightSuper = isSuper
+          ? 0
+          : Math.min(SUPER_MAX, rightSuper + SUPER_HIT_CHARGE);
+      }
     }
 
     events.push(
@@ -1096,7 +1578,7 @@ export const stepPhysics = (
     checkPaddleStrike("right");
   }
 
-  // 4. Polga tushish yoki yon/orqa chegaradan chiqish (Out!)
+  // 4. Polga tushish yoki chiziqdan chiqish (Out!)
   if (ballY - BALL_RADIUS <= 0) {
     ballY = BALL_RADIUS;
     if (phase === "serve_flight") {
@@ -1124,7 +1606,7 @@ export const stepPhysics = (
     if (rallyBouncesOnTarget === 1 && phase === "rally") {
       return awardPoint(
         striker,
-        superShotActive ? "⚡ SUPER UDAR OCHKOSI!" : "Kuchli burchak zarbasi!"
+        superShotActive ? "⚡ SUPER BOOST OCHKOSI!" : "Kuchli burchak zarbasi!"
       );
     }
     return awardPoint(opponent, "Out! To'p tashqariga chiqdi");
@@ -1133,6 +1615,13 @@ export const stepPhysics = (
   return {
     state: {
       ...state,
+      skittlesPins,
+      accuracyTarget,
+      halfTableLane,
+      arcadeScore,
+      arcadeStreak,
+      arcadeBestStreak,
+      shotCallout,
       ballX,
       ballY,
       ballZ,

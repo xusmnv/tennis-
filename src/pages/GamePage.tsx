@@ -29,8 +29,23 @@ import {
   type PlayerSide,
   type SoundEvent,
   type SpinPreset,
+  type SwipeShotData,
   type SwingKind,
 } from "../utils/gameHelpers";
+import {
+  ARENA_THEMES,
+  BATS,
+  CAREER_OPPONENTS,
+  MINI_GAMES,
+  getBatById,
+  loadCareerProgress,
+  saveCareerProgress,
+  type ArenaId,
+  type CareerOpponent,
+  type CareerProgress,
+  type ControlScheme,
+  type MiniGameId,
+} from "../data/tttContent";
 import { soundEngine } from "../utils/soundEffects";
 import { detectDeviceKind, type DeviceKind } from "../utils/deviceDetection";
 
@@ -43,9 +58,17 @@ interface InviteItem {
 }
 
 type TossPhase = "idle" | "tossing" | "revealed" | "playing";
-type MenuScreen = "home" | "bot_setup" | "online_lobby" | "settings" | "rules";
+type MenuScreen =
+  | "home"
+  | "career"
+  | "arcade"
+  | "bats"
+  | "bot_setup"
+  | "online_lobby"
+  | "settings"
+  | "rules";
 
-const SETTINGS_STORAGE_KEY = "stol_tennis_settings_v1";
+const SETTINGS_STORAGE_KEY = "stol_tennis_settings_v2";
 
 interface SavedSettings {
   cameraPreset: CameraPreset;
@@ -53,6 +76,9 @@ interface SavedSettings {
   volume: number;
   muted: boolean;
   deviceOverride: "auto" | DeviceKind;
+  controlScheme: ControlScheme;
+  autoFootwork: boolean;
+  ghostPaddle: boolean;
 }
 
 const loadSavedSettings = (): SavedSettings => {
@@ -61,7 +87,7 @@ const loadSavedSettings = (): SavedSettings => {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SavedSettings>;
       return {
-        cameraPreset: parsed.cameraPreset ?? "firstPerson",
+        cameraPreset: parsed.cameraPreset ?? "player",
         mouseSensitivity:
           typeof parsed.mouseSensitivity === "number"
             ? parsed.mouseSensitivity
@@ -69,25 +95,71 @@ const loadSavedSettings = (): SavedSettings => {
         volume: typeof parsed.volume === "number" ? parsed.volume : 0.8,
         muted: Boolean(parsed.muted),
         deviceOverride: parsed.deviceOverride ?? "auto",
+        controlScheme: parsed.controlScheme ?? "swipe",
+        autoFootwork: parsed.autoFootwork ?? true,
+        ghostPaddle: parsed.ghostPaddle ?? true,
       };
     }
   } catch {
     // Ignore storage parse error
   }
   return {
-    cameraPreset: "firstPerson",
+    cameraPreset: "player",
     mouseSensitivity: 1.0,
     volume: 0.8,
     muted: false,
     deviceOverride: "auto",
+    controlScheme: "swipe",
+    autoFootwork: true,
+    ghostPaddle: true,
   };
 };
+
+interface MatchRewardSummary {
+  coinsEarned: number;
+  noBoostMedal?: boolean;
+  underdogBat?: boolean;
+  newRecord?: boolean;
+}
+
+const EMPTY_HUD = (
+  bestOf: 1 | 3 = 1,
+  boostEnabled = true,
+  miniGame: MiniGameId = "none"
+): HudSnapshot => ({
+  leftScore: 0,
+  rightScore: 0,
+  leftSets: 0,
+  rightSets: 0,
+  currentSet: 1,
+  bestOf,
+  leftSuper: 0,
+  rightSuper: 0,
+  currentServer: "left",
+  phase: "serve_ready",
+  deuce: false,
+  lastEventText: "",
+  spinLabel: "Tekis",
+  shotCallout: "",
+  boostEnabled,
+  miniGame,
+  arcadeScore: 0,
+  arcadeStreak: 0,
+  arcadeBestStreak: 0,
+  arcadeBallsLeft: 0,
+  winner: null,
+});
 
 export const GamePage = () => {
   const { user } = useAuth();
   const defaultName = user?.email ? user.email.split("@")[0] : "O'yinchi";
 
   const [menuScreen, setMenuScreen] = useState<MenuScreen>("home");
+  const [career, setCareer] = useState<CareerProgress>(() =>
+    loadCareerProgress()
+  );
+  const [careerBoostEnabled, setCareerBoostEnabled] = useState(false);
+
   const [mode, setMode] = useState<"idle" | "online" | "bot">("idle");
   const [roomId, setRoomId] = useState<string | null>(null);
   const [joinRoomInput, setJoinRoomInput] = useState("");
@@ -104,11 +176,22 @@ export const GamePage = () => {
   const [bestOf, setBestOf] = useState<1 | 3>(1);
   const [spinPreset, setSpinPreset] = useState<SpinPreset>("normal");
 
+  const [matchArena, setMatchArena] = useState<ArenaId>("club");
+  const [matchBoostEnabled, setMatchBoostEnabled] = useState(true);
+  const [matchMiniGame, setMatchMiniGame] = useState<MiniGameId>("none");
+  const [activeCareerOpponent, setActiveCareerOpponent] =
+    useState<CareerOpponent | null>(null);
+  const [quickArena, setQuickArena] = useState<ArenaId>("club");
+  const [rewardSummary, setRewardSummary] = useState<MatchRewardSummary | null>(
+    null
+  );
+
   const [tossPhase, setTossPhase] = useState<TossPhase>("idle");
   const [firstServer, setFirstServer] = useState<PlayerSide>("left");
 
   const [invites, setInvites] = useState<InviteItem[]>([]);
   const [player, setPlayer] = useState<PlayerSide>("left");
+
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>(
     () => loadSavedSettings().cameraPreset
   );
@@ -119,6 +202,15 @@ export const GamePage = () => {
   );
   const [deviceOverride, setDeviceOverride] = useState<"auto" | DeviceKind>(
     () => loadSavedSettings().deviceOverride
+  );
+  const [controlScheme, setControlScheme] = useState<ControlScheme>(
+    () => loadSavedSettings().controlScheme
+  );
+  const [autoFootwork, setAutoFootwork] = useState(
+    () => loadSavedSettings().autoFootwork
+  );
+  const [ghostPaddle, setGhostPaddle] = useState(
+    () => loadSavedSettings().ghostPaddle
   );
 
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
@@ -137,27 +229,14 @@ export const GamePage = () => {
   const gameStageRef = useRef<HTMLDivElement>(null);
   const lockPointerRef = useRef<(() => void) | null>(null);
   const swingFnRef = useRef<((kind: SwingKind) => void) | null>(null);
+  const rewardClaimedRef = useRef(false);
 
   const effectiveDevice: DeviceKind =
     deviceOverride === "auto" ? autoDeviceKind : deviceOverride;
   const isFullscreen = isNativeFullscreen || isPseudoFullscreen;
+  const equippedBat = getBatById(career.equippedBatId);
 
-  const [hud, setHud] = useState<HudSnapshot>({
-    leftScore: 0,
-    rightScore: 0,
-    leftSets: 0,
-    rightSets: 0,
-    currentSet: 1,
-    bestOf: 1,
-    leftSuper: 0,
-    rightSuper: 0,
-    currentServer: "left",
-    phase: "serve_ready",
-    deuce: false,
-    lastEventText: "",
-    spinLabel: "Tekis",
-    winner: null,
-  });
+  const [hud, setHud] = useState<HudSnapshot>(() => EMPTY_HUD(1, true, "none"));
 
   const [resetSignal, setResetSignal] = useState(0);
   const [status, setStatus] = useState("");
@@ -169,10 +248,12 @@ export const GamePage = () => {
     aimBias: number;
     kind: SwingKind;
     sideSpin: number;
+    swipe?: SwipeShotData;
   } | null>(null);
   const pendingSwingRef = useRef<{
     kind: SwingKind;
     sideSpin: number;
+    swipe?: SwipeShotData;
   } | null>(null);
   const remoteStateRef = useRef<{
     state: GameState;
@@ -202,12 +283,28 @@ export const GamePage = () => {
           volume,
           muted,
           deviceOverride,
+          controlScheme,
+          autoFootwork,
+          ghostPaddle,
         })
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [cameraPreset, mouseSensitivity, volume, muted, deviceOverride]);
+  }, [
+    cameraPreset,
+    mouseSensitivity,
+    volume,
+    muted,
+    deviceOverride,
+    controlScheme,
+    autoFootwork,
+    ghostPaddle,
+  ]);
+
+  useEffect(() => {
+    saveCareerProgress(career);
+  }, [career]);
 
   useEffect(() => {
     myReadyRef.current = myReady;
@@ -362,8 +459,91 @@ export const GamePage = () => {
     return () => unsub();
   }, [user]);
 
+  const handleHudUpdate = useCallback(
+    (nextHud: HudSnapshot) => {
+      setHud(nextHud);
+
+      if (!nextHud.winner) {
+        rewardClaimedRef.current = false;
+        return;
+      }
+      if (rewardClaimedRef.current) return;
+      rewardClaimedRef.current = true;
+
+      if (nextHud.miniGame !== "none") {
+        const mg = nextHud.miniGame;
+        const coinsEarned = Math.max(15, Math.round(nextHud.arcadeScore / 12));
+        const prevBest = career.miniGameHighScores[mg] ?? 0;
+        const isRecord = nextHud.arcadeScore > prevBest;
+        setCareer((prev) => ({
+          ...prev,
+          coins: prev.coins + coinsEarned,
+          miniGameHighScores: {
+            ...prev.miniGameHighScores,
+            [mg]: Math.max(prev.miniGameHighScores[mg] ?? 0, nextHud.arcadeScore),
+          },
+        }));
+        setRewardSummary({ coinsEarned, newRecord: isRecord });
+        return;
+      }
+
+      if (nextHud.winner === playerRef.current) {
+        const isNoBoost = !matchBoostEnabled;
+        const isLostAndFound = career.equippedBatId === "lost_and_found";
+
+        if (activeCareerOpponent) {
+          const base = activeCareerOpponent.rewardCoins;
+          const bonus = isNoBoost ? activeCareerOpponent.noBoostBonusCoins : 0;
+          const coinsEarned = base + bonus;
+          setCareer((prev) => ({
+            ...prev,
+            coins: prev.coins + coinsEarned,
+            beatenOpponents: prev.beatenOpponents.includes(
+              activeCareerOpponent.id
+            )
+              ? prev.beatenOpponents
+              : [...prev.beatenOpponents, activeCareerOpponent.id],
+            noBoostOpponents:
+              isNoBoost &&
+              !prev.noBoostOpponents.includes(activeCareerOpponent.id)
+                ? [...prev.noBoostOpponents, activeCareerOpponent.id]
+                : prev.noBoostOpponents,
+          }));
+          setRewardSummary({
+            coinsEarned,
+            noBoostMedal: isNoBoost,
+            underdogBat: isLostAndFound,
+          });
+        } else {
+          const base = mode === "online" ? 150 : 80;
+          const bonus = isNoBoost ? 40 : 0;
+          const coinsEarned = base + bonus;
+          setCareer((prev) => ({ ...prev, coins: prev.coins + coinsEarned }));
+          setRewardSummary({
+            coinsEarned,
+            noBoostMedal: isNoBoost,
+            underdogBat: isLostAndFound,
+          });
+        }
+      } else {
+        const coinsEarned = 20;
+        setCareer((prev) => ({ ...prev, coins: prev.coins + coinsEarned }));
+        setRewardSummary({ coinsEarned });
+      }
+    },
+    [
+      activeCareerOpponent,
+      career.equippedBatId,
+      career.miniGameHighScores,
+      matchBoostEnabled,
+      mode,
+    ]
+  );
+
   const resetRoomState = useCallback(() => {
     clearTossTimers();
+    rewardClaimedRef.current = false;
+    setRewardSummary(null);
     setConnected(false);
     setConnectionState("new");
     setOpponentReady(false);
@@ -377,22 +557,7 @@ export const GamePage = () => {
     opponentReadyRef.current = false;
     setTossPhase("idle");
     setFirstServer("left");
-    setHud({
-      leftScore: 0,
-      rightScore: 0,
-      leftSets: 0,
-      rightSets: 0,
-      currentSet: 1,
-      bestOf: bestOfRef.current,
-      leftSuper: 0,
-      rightSuper: 0,
-      currentServer: "left",
-      phase: "serve_ready",
-      deuce: false,
-      lastEventText: "",
-      spinLabel: "Tekis",
-      winner: null,
-    });
+    setHud(EMPTY_HUD(bestOfRef.current, true, "none"));
     setResetSignal((n) => n + 1);
     opponentPaddleRef.current = { x: PADDLE_X_OFFSET, z: 0, tilt: 0 };
     pendingServeRef.current = null;
@@ -401,24 +566,33 @@ export const GamePage = () => {
   }, [clearTossTimers]);
 
   const runCoinToss = useCallback(
-    (winnerSide: PlayerSide) => {
+    (winnerSide: PlayerSide, skipToss = false) => {
       clearTossTimers();
+      rewardClaimedRef.current = false;
+      setRewardSummary(null);
       soundEngine.unlock();
-      soundEngine.playCoinToss();
       setBotPaused(false);
       setOnlinePauseSeconds(null);
       setFirstServer(winnerSide);
+
+      if (skipToss) {
+        setResetSignal((n) => n + 1);
+        setTossPhase("playing");
+        return;
+      }
+
+      soundEngine.playCoinToss();
       setTossPhase("tossing");
 
       const t1 = window.setTimeout(() => {
         soundEngine.playCoinToss();
         setTossPhase("revealed");
-      }, 1500);
+      }, 1400);
 
       const t2 = window.setTimeout(() => {
         setResetSignal((n) => n + 1);
         setTossPhase("playing");
-      }, 2700);
+      }, 2500);
 
       tossTimersRef.current.push(t1, t2);
     },
@@ -441,6 +615,10 @@ export const GamePage = () => {
   const enterOnlineRoom = useCallback(
     (nextRoomId: string, initiator: boolean, nextStatus: string) => {
       resetRoomState();
+      setActiveCareerOpponent(null);
+      setMatchMiniGame("none");
+      setMatchArena("national");
+      setMatchBoostEnabled(true);
       setMode("online");
       setRoomId(nextRoomId);
       setIsInitiator(initiator);
@@ -498,6 +676,8 @@ export const GamePage = () => {
     setIsPseudoFullscreen(false);
     resetRoomState();
     setRoomId(null);
+    setActiveCareerOpponent(null);
+    setMatchMiniGame("none");
     setMode("idle");
     setMenuScreen("home");
     setStatus("");
@@ -543,6 +723,12 @@ export const GamePage = () => {
         if (msg.bestOf && playerRef.current === "right") {
           setBestOf(msg.bestOf);
         }
+        if (
+          msg.boostEnabled !== undefined &&
+          playerRef.current === "right"
+        ) {
+          setMatchBoostEnabled(msg.boostEnabled);
+        }
       } else if (msg.type === "ready") {
         opponentReadyRef.current = msg.ready;
         setOpponentReady(msg.ready);
@@ -557,9 +743,14 @@ export const GamePage = () => {
           aimBias: msg.aimBias,
           kind: msg.kind,
           sideSpin: msg.sideSpin,
+          swipe: msg.swipe,
         };
       } else if (msg.type === "swing") {
-        pendingSwingRef.current = { kind: msg.kind, sideSpin: msg.sideSpin };
+        pendingSwingRef.current = {
+          kind: msg.kind,
+          sideSpin: msg.sideSpin,
+          swipe: msg.swipe,
+        };
       } else if (msg.type === "paddle") {
         opponentPaddleRef.current = { x: msg.x, z: msg.z, tilt: msg.tilt };
       } else if (msg.type === "state") {
@@ -660,15 +851,72 @@ export const GamePage = () => {
     }
   };
 
-  const launchBotFromMenu = () => {
+  const launchCareerOpponent = (opp: CareerOpponent) => {
     soundEngine.unlock();
     resetRoomState();
     setRoomId(null);
+    setActiveCareerOpponent(opp);
+    setBotDifficulty(opp.difficulty);
+    setBestOf(opp.bestOf);
+    setMatchArena(opp.arena);
+    setMatchBoostEnabled(careerBoostEnabled);
+    setMatchMiniGame("none");
+    setMode("bot");
+    setPlayer("left");
+    setOpponentName(`${opp.countryFlag} ${opp.name}`);
+    const side: PlayerSide = Math.random() < 0.5 ? "left" : "right";
+    runCoinToss(side);
+  };
+
+  const launchMiniGame = (mgId: Exclude<MiniGameId, "none">) => {
+    const meta = MINI_GAMES.find((m) => m.id === mgId) ?? MINI_GAMES[0];
+    soundEngine.unlock();
+    resetRoomState();
+    setRoomId(null);
+    setActiveCareerOpponent(null);
+    setBotDifficulty("very_easy");
+    setBestOf(1);
+    setMatchArena(meta.arena);
+    setMatchBoostEnabled(false);
+    setMatchMiniGame(mgId);
+    setMode("bot");
+    setPlayer("left");
+    setOpponentName("🤖 Wiff Waff");
+    runCoinToss("right", true);
+  };
+
+  const launchQuickBotFromMenu = () => {
+    soundEngine.unlock();
+    resetRoomState();
+    setRoomId(null);
+    setActiveCareerOpponent(null);
+    setMatchArena(quickArena);
+    setMatchBoostEnabled(true);
+    setMatchMiniGame("none");
     setMode("bot");
     setPlayer("left");
     setOpponentName(`Bot (${BOT_PROFILES[botDifficulty].label})`);
     const side: PlayerSide = Math.random() < 0.5 ? "left" : "right";
     runCoinToss(side);
+  };
+
+  const buyOrEquipBat = (batId: string) => {
+    const bat = getBatById(batId);
+    if (career.unlockedBats.includes(bat.id)) {
+      setCareer((prev) => ({ ...prev, equippedBatId: bat.id }));
+      soundEngine.unlock();
+      soundEngine.playTargetHit(false);
+      return;
+    }
+    if (career.coins < bat.cost) return;
+    setCareer((prev) => ({
+      ...prev,
+      coins: prev.coins - bat.cost,
+      unlockedBats: [...prev.unlockedBats, bat.id],
+      equippedBatId: bat.id,
+    }));
+    soundEngine.unlock();
+    soundEngine.playSuperReady();
   };
 
   const handleReady = () => {
@@ -677,6 +925,7 @@ export const GamePage = () => {
       type: "playerInfo",
       name: playerName.trim() || defaultName,
       bestOf: player === "left" ? bestOf : undefined,
+      boostEnabled: player === "left" ? matchBoostEnabled : undefined,
     });
     myReadyRef.current = true;
     setMyReady(true);
@@ -688,6 +937,10 @@ export const GamePage = () => {
     soundEngine.unlock();
     setBotPaused(false);
     setOnlinePauseSeconds(null);
+    if (matchMiniGame !== "none") {
+      runCoinToss("right", true);
+      return;
+    }
     if (mode === "bot") {
       const side: PlayerSide = Math.random() < 0.5 ? "left" : "right";
       runCoinToss(side);
@@ -717,11 +970,16 @@ export const GamePage = () => {
   }
 
   const resolvedMyName = playerName.trim() || defaultName;
-  const resolvedBotName = `Bot (${BOT_PROFILES[botDifficulty].label})`;
+  const resolvedRightFallback = activeCareerOpponent
+    ? `${activeCareerOpponent.countryFlag} ${activeCareerOpponent.name}`
+    : matchMiniGame !== "none"
+      ? "🤖 Wiff Waff"
+      : `Bot (${BOT_PROFILES[botDifficulty].label})`;
+
   const leftName = player === "left" ? resolvedMyName : opponentName;
   const rightName =
     mode === "bot"
-      ? resolvedBotName
+      ? resolvedRightFallback
       : player === "right"
         ? resolvedMyName
         : opponentName;
@@ -738,6 +996,16 @@ export const GamePage = () => {
   const mySuper = player === "left" ? hud.leftSuper : hud.rightSuper;
   const isMyServe =
     hud.phase === "serve_ready" && hud.currentServer === player && !hud.winner;
+
+  const currentMiniMeta =
+    matchMiniGame !== "none"
+      ? MINI_GAMES.find((m) => m.id === matchMiniGame)
+      : null;
+
+  const opponentIsRobot =
+    Boolean(activeCareerOpponent?.isRobot) || matchMiniGame !== "none";
+  const opponentIsBoss = Boolean(activeCareerOpponent?.isBoss);
+  const opponentRacketColor = activeCareerOpponent?.racketColor ?? 0xf43f5e;
 
   return (
     <>
@@ -878,7 +1146,9 @@ export const GamePage = () => {
                 </h3>
                 <p>
                   {leftName} vs {rightName} •{" "}
-                  {bestOf === 3 ? "3 setlik match" : "1 setlik match"}
+                  {ARENA_THEMES[matchArena].name} •{" "}
+                  {bestOf === 3 ? "BO3" : "BO1"}
+                  {!matchBoostEnabled && " • 🛡️ Boostsiz"}
                 </p>
               </div>
             )}
@@ -890,57 +1160,101 @@ export const GamePage = () => {
                   isFullscreen ? "game-stage game-stage-fullscreen" : "game-stage"
                 }
               >
-                {/* Haqiqiy Broadcast Scoreboard */}
+                {/* Table Tennis Touch Minimal Broadcast Scoreboard */}
                 <div className="broadcast-scoreboard">
-                  <div className="sb-player sb-left">
-                    <span
-                      className={`sb-serve-dot ${
-                        hud.currentServer === "left" && !hud.winner
-                          ? "sb-serve-active"
-                          : ""
-                      }`}
-                      title="Uzatish navbati"
-                    />
-                    <span className="sb-name">{leftName}</span>
-                    {hud.bestOf === 3 && (
-                      <span className="sb-sets">{hud.leftSets}</span>
-                    )}
-                    <span className="sb-score">{hud.leftScore}</span>
-                  </div>
+                  {hud.miniGame !== "none" ? (
+                    <>
+                      <div className="sb-player sb-left">
+                        <span className="sb-name">
+                          {currentMiniMeta?.icon} {currentMiniMeta?.name}
+                        </span>
+                        <span className="sb-score">{hud.arcadeScore}</span>
+                      </div>
+                      <div className="sb-center">
+                        <span className="sb-set-badge">
+                          SERIYA: {hud.arcadeStreak}x (Best:{" "}
+                          {hud.arcadeBestStreak})
+                        </span>
+                        <span className="sb-spin-badge">{hud.spinLabel}</span>
+                      </div>
+                      <div className="sb-player sb-right">
+                        <span className="sb-sets">
+                          🎱 Qoldi: {hud.arcadeBallsLeft}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="sb-player sb-left">
+                        <span
+                          className={`sb-serve-dot ${
+                            hud.currentServer === "left" && !hud.winner
+                              ? "sb-serve-active"
+                              : ""
+                          }`}
+                          title="Uzatish navbati"
+                        />
+                        <span className="sb-name">{leftName}</span>
+                        {hud.bestOf === 3 && (
+                          <span className="sb-sets">{hud.leftSets}</span>
+                        )}
+                        <span className="sb-score">{hud.leftScore}</span>
+                      </div>
 
-                  <div className="sb-center">
-                    <span className="sb-set-badge">
-                      {hud.bestOf === 3
-                        ? `${hud.currentSet}-SET / BO3`
-                        : `${WINNING_SCORE} OCHKO`}
-                    </span>
-                    <span className="sb-spin-badge">{hud.spinLabel}</span>
-                    {hud.deuce && <span className="sb-deuce">DEUCE</span>}
-                  </div>
+                      <div className="sb-center">
+                        <span className="sb-set-badge">
+                          {ARENA_THEMES[matchArena].bannerText} •{" "}
+                          {hud.bestOf === 3
+                            ? `${hud.currentSet}-SET`
+                            : `${WINNING_SCORE} OCHKO`}
+                        </span>
+                        <div className="sb-sub-pills">
+                          <span className="sb-spin-badge">{hud.spinLabel}</span>
+                          {!matchBoostEnabled && (
+                            <span className="sb-noboost-badge">
+                              🛡️ BOOSTSIZ
+                            </span>
+                          )}
+                          {hud.deuce && <span className="sb-deuce">DEUCE</span>}
+                        </div>
+                      </div>
 
-                  <div className="sb-player sb-right">
-                    <span className="sb-score">{hud.rightScore}</span>
-                    {hud.bestOf === 3 && (
-                      <span className="sb-sets">{hud.rightSets}</span>
-                    )}
-                    <span className="sb-name">{rightName}</span>
-                    <span
-                      className={`sb-serve-dot ${
-                        hud.currentServer === "right" && !hud.winner
-                          ? "sb-serve-active"
-                          : ""
-                      }`}
-                      title="Uzatish navbati"
-                    />
-                  </div>
+                      <div className="sb-player sb-right">
+                        <span className="sb-score">{hud.rightScore}</span>
+                        {hud.bestOf === 3 && (
+                          <span className="sb-sets">{hud.rightSets}</span>
+                        )}
+                        <span className="sb-name">{rightName}</span>
+                        <span
+                          className={`sb-serve-dot ${
+                            hud.currentServer === "right" && !hud.winner
+                              ? "sb-serve-active"
+                              : ""
+                          }`}
+                          title="Uzatish navbati"
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
 
-                {/* Kamera + Full Screen + Pauza + Menyu paneli */}
+                {/* Kamera + Boshqaruv rejimi + Full Screen + Pauza */}
                 <div
                   className="camera-switcher"
                   role="group"
                   aria-label="O'yin boshqaruvi"
                 >
+                  <button
+                    type="button"
+                    className={
+                      cameraPreset === "player"
+                        ? "btn-cam btn-cam-active"
+                        : "btn-cam"
+                    }
+                    onClick={() => setCameraPreset("player")}
+                  >
+                    🎥 TTT Kamera
+                  </button>
                   <button
                     type="button"
                     className={
@@ -951,17 +1265,6 @@ export const GamePage = () => {
                     onClick={() => setCameraPreset("firstPerson")}
                   >
                     👁️ 1-shaxs
-                  </button>
-                  <button
-                    type="button"
-                    className={
-                      cameraPreset === "player"
-                        ? "btn-cam btn-cam-active"
-                        : "btn-cam"
-                    }
-                    onClick={() => setCameraPreset("player")}
-                  >
-                    🎥 3-shaxs
                   </button>
                   <button
                     type="button"
@@ -982,6 +1285,22 @@ export const GamePage = () => {
                     onClick={() => setCameraPreset("top")}
                   >
                     🔝 Yuqori
+                  </button>
+                  <button
+                    type="button"
+                    className={
+                      controlScheme === "swipe"
+                        ? "btn-cam btn-cam-active"
+                        : "btn-cam"
+                    }
+                    onClick={() =>
+                      setControlScheme((s) =>
+                        s === "swipe" ? "classic" : "swipe"
+                      )
+                    }
+                    title="Swipe yoki Klassik sichqoncha qulfi"
+                  >
+                    {controlScheme === "swipe" ? "☝️ TTT Swipe" : "🖱️ Klassik"}
                   </button>
                   <button
                     type="button"
@@ -1020,15 +1339,18 @@ export const GamePage = () => {
                   )}
                 </div>
 
-                {/* Jonli holat + Pointer Lock + Slow-Mo */}
+                {/* Jonli holat & ko'rsatma */}
                 <div className="rules-status-bar">
                   {hud.lastEventText && (
                     <span className="event-pill">{hud.lastEventText}</span>
                   )}
-                  {hud.phase === "point_over" && !hud.winner && (
-                    <span className="slowmo-pill">🎬 Slow-Motion Replay</span>
-                  )}
-                  {effectiveDevice === "pc" &&
+                  {hud.phase === "point_over" &&
+                    !hud.winner &&
+                    hud.miniGame === "none" && (
+                      <span className="slowmo-pill">🎬 Slow-Motion Replay</span>
+                    )}
+                  {controlScheme === "classic" &&
+                    effectiveDevice === "pc" &&
                     !isPointerLocked &&
                     !isGamePaused &&
                     !hud.winner && (
@@ -1052,6 +1374,16 @@ export const GamePage = () => {
                     botDifficulty={botDifficulty}
                     bestOf={bestOf}
                     spinPreset={spinPreset}
+                    arena={matchArena}
+                    controlScheme={controlScheme}
+                    autoFootwork={autoFootwork}
+                    boostEnabled={matchBoostEnabled}
+                    miniGame={matchMiniGame}
+                    equippedBat={equippedBat}
+                    opponentIsRobot={opponentIsRobot}
+                    opponentIsBoss={opponentIsBoss}
+                    opponentRacketColor={opponentRacketColor}
+                    ghostPaddle={ghostPaddle}
                     deviceKind={effectiveDevice}
                     player={player}
                     firstServer={firstServer}
@@ -1065,7 +1397,7 @@ export const GamePage = () => {
                     pendingSwingRef={pendingSwingRef}
                     remoteStateRef={remoteStateRef}
                     sendMessage={sendGameMessage}
-                    onHudUpdate={setHud}
+                    onHudUpdate={handleHudUpdate}
                     isFullscreen={isFullscreen}
                     onToggleFullscreen={toggleFullscreen}
                     onPointerLockChange={setIsPointerLocked}
@@ -1078,28 +1410,71 @@ export const GamePage = () => {
                     }}
                   />
 
-                  {/* G'olib ekrani overlay */}
+                  {/* G'olib / Mini-o'yin natija oynasi */}
                   {winnerName && (
                     <div className="pause-modal-backdrop">
                       <div className="pause-modal-card winner-modal-card">
-                        <div className="winner-trophy">🏆</div>
-                        <h2 className="winner-title">{winnerName} WIN!</h2>
+                        <div className="winner-trophy">
+                          {hud.miniGame !== "none"
+                            ? "🎯"
+                            : hud.winner === player
+                              ? "🏆"
+                              : "🥈"}
+                        </div>
+                        <h2 className="winner-title">
+                          {hud.miniGame !== "none"
+                            ? `NATIJA: ${hud.arcadeScore} BALL`
+                            : `${winnerName} WIN!`}
+                        </h2>
                         <p className="pause-sub">
-                          Yakuniy hisob:{" "}
-                          <strong>
-                            {leftName} {hud.leftScore} — {hud.rightScore}{" "}
-                            {rightName}
-                          </strong>
-                          {hud.bestOf === 3 &&
-                            ` (Setlar: ${hud.leftSets}:${hud.rightSets})`}
+                          {hud.miniGame !== "none" ? (
+                            <>
+                              Eng yaxshi seriya:{" "}
+                              <strong>{hud.arcadeBestStreak}x</strong>
+                              {rewardSummary?.newRecord && (
+                                <span className="reward-pill">
+                                  ⭐ YANGI REKORD!
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              Yakuniy hisob:{" "}
+                              <strong>
+                                {leftName} {hud.leftScore} — {hud.rightScore}{" "}
+                                {rightName}
+                              </strong>
+                              {hud.bestOf === 3 &&
+                                ` (Setlar: ${hud.leftSets}:${hud.rightSets})`}
+                            </>
+                          )}
                         </p>
+
+                        {rewardSummary && (
+                          <div className="reward-badges-row">
+                            <span className="reward-pill">
+                              🪙 +{rewardSummary.coinsEarned} tanga
+                            </span>
+                            {rewardSummary.noBoostMedal && (
+                              <span className="reward-pill reward-pill-gold">
+                                🛡️ NO BOOST MEDAL!
+                              </span>
+                            )}
+                            {rewardSummary.underdogBat && (
+                              <span className="reward-pill reward-pill-gold">
+                                🏓 Lost &amp; Found Challenge!
+                              </span>
+                            )}
+                          </div>
+                        )}
+
                         <div className="pause-actions">
                           <button
                             type="button"
                             onClick={handleRestart}
                             className="btn-ready"
                           >
-                            🔄 Qayta o&apos;ynash (Qur&apos;a)
+                            🔄 Qayta o&apos;ynash
                           </button>
                           <button
                             type="button"
@@ -1113,7 +1488,7 @@ export const GamePage = () => {
                     </div>
                   )}
 
-                  {/* Bot Sozlamalar & Pauza yoki Online 30s Pauza Modal */}
+                  {/* Pauza / Sozlamalar Modal */}
                   {isGamePaused && !winnerName && (
                     <div className="pause-modal-backdrop">
                       <div className="pause-modal-card">
@@ -1121,7 +1496,8 @@ export const GamePage = () => {
                           <>
                             <h3>⏸️ Online Pauza</h3>
                             <p className="pause-sub">
-                              Pauza qo&apos;ydi: <strong>{onlinePausedBy}</strong>
+                              Pauza qo&apos;ydi:{" "}
+                              <strong>{onlinePausedBy}</strong>
                             </p>
                             <div className="pause-countdown-badge">
                               ⏳ {onlinePauseSeconds} soniya
@@ -1131,14 +1507,68 @@ export const GamePage = () => {
                           <>
                             <h3>⚙️ Pauza &amp; Sozlamalar</h3>
                             <p className="pause-sub">
-                              Sichqoncha bo&apos;shatildi — sozlamalarni o&apos;zgartiring
+                              Raketka: <strong>{equippedBat.name}</strong>
                             </p>
                           </>
                         )}
 
                         <div className="settings-group">
-                          <span className="settings-label">🎥 Kamera burchagi</span>
+                          <span className="settings-label">
+                            ☝️ Zarba boshqaruvi
+                          </span>
+                          <div className="settings-device-grid">
+                            <button
+                              type="button"
+                              className={
+                                controlScheme === "swipe"
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setControlScheme("swipe")}
+                            >
+                              ☝️ TTT Swipe
+                            </button>
+                            <button
+                              type="button"
+                              className={
+                                controlScheme === "classic"
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setControlScheme("classic")}
+                            >
+                              🖱️ Klassik
+                            </button>
+                            <button
+                              type="button"
+                              className={
+                                autoFootwork
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setAutoFootwork((v) => !v)}
+                            >
+                              🦶 Avto-joy: {autoFootwork ? "ON" : "OFF"}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="settings-group">
+                          <span className="settings-label">
+                            🎥 Kamera &amp; Shaffof raketka
+                          </span>
                           <div className="settings-cam-grid">
+                            <button
+                              type="button"
+                              className={
+                                cameraPreset === "player"
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setCameraPreset("player")}
+                            >
+                              🎥 TTT
+                            </button>
                             <button
                               type="button"
                               className={
@@ -1149,17 +1579,6 @@ export const GamePage = () => {
                               onClick={() => setCameraPreset("firstPerson")}
                             >
                               👁️ 1-shaxs
-                            </button>
-                            <button
-                              type="button"
-                              className={
-                                cameraPreset === "player"
-                                  ? "btn-cam btn-cam-active"
-                                  : "btn-cam"
-                              }
-                              onClick={() => setCameraPreset("player")}
-                            >
-                              🎥 3-shaxs
                             </button>
                             <button
                               type="button"
@@ -1175,13 +1594,13 @@ export const GamePage = () => {
                             <button
                               type="button"
                               className={
-                                cameraPreset === "top"
+                                ghostPaddle
                                   ? "btn-cam btn-cam-active"
                                   : "btn-cam"
                               }
-                              onClick={() => setCameraPreset("top")}
+                              onClick={() => setGhostPaddle((v) => !v)}
                             >
-                              🔝 Yuqori
+                              👻 Shaffof
                             </button>
                           </div>
                         </div>
@@ -1211,52 +1630,7 @@ export const GamePage = () => {
                         </div>
 
                         <div className="settings-group">
-                          <span className="settings-label">
-                            📲 Boshqaruv rejimi (
-                            {effectiveDevice === "mobile" ? "Telefon" : "PC"})
-                          </span>
-                          <div className="settings-device-grid">
-                            <button
-                              type="button"
-                              className={
-                                deviceOverride === "auto"
-                                  ? "btn-cam btn-cam-active"
-                                  : "btn-cam"
-                              }
-                              onClick={() => setDeviceOverride("auto")}
-                            >
-                              Avto ({autoDeviceKind === "mobile" ? "📱" : "💻"})
-                            </button>
-                            <button
-                              type="button"
-                              className={
-                                deviceOverride === "pc"
-                                  ? "btn-cam btn-cam-active"
-                                  : "btn-cam"
-                              }
-                              onClick={() => setDeviceOverride("pc")}
-                            >
-                              💻 PC
-                            </button>
-                            <button
-                              type="button"
-                              className={
-                                deviceOverride === "mobile"
-                                  ? "btn-cam btn-cam-active"
-                                  : "btn-cam"
-                              }
-                              onClick={() => setDeviceOverride("mobile")}
-                            >
-                              📱 Telefon
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="settings-group">
-                          <label
-                            htmlFor="volume-slider"
-                            className="settings-label"
-                          >
+                          <label htmlFor="volume-slider" className="settings-label">
                             🔊 Ovoz balandligi:{" "}
                             <strong>
                               {muted ? "O'chiq" : `${Math.round(volume * 100)}%`}
@@ -1306,7 +1680,7 @@ export const GamePage = () => {
                   )}
                 </div>
 
-                {/* To'p burish (Spin / Raketka burchagi) paneli - PC va Telefon uchun */}
+                {/* Pastki To'p Burish (Spin Preset) paneli */}
                 {!isGamePaused && !hud.winner && (
                   <div
                     className="spin-selector-bar"
@@ -1314,7 +1688,9 @@ export const GamePage = () => {
                     aria-label="To'p burish turi"
                   >
                     <span className="spin-bar-label">
-                      🌀 Raketka burish{effectiveDevice === "pc" ? " (Q/E, G'ildirak)" : ""}:
+                      {controlScheme === "swipe"
+                        ? "☝️ Maydonda egri swipe qiling yoki tanlang:"
+                        : "🌀 Raketka burish (Q/E, G'ildirak):"}
                     </span>
                     {(
                       [
@@ -1344,7 +1720,7 @@ export const GamePage = () => {
                   </div>
                 )}
 
-                {/* Telefon (Mobile) uchun bosh barmoq boshqaruv tugmalari */}
+                {/* Telefon / Quick Tap tugmalari */}
                 {effectiveDevice === "mobile" && !isGamePaused && !hud.winner && (
                   <div className="mobile-controls-bar">
                     <div className="mobile-action-buttons">
@@ -1356,7 +1732,7 @@ export const GamePage = () => {
                           swingFnRef.current?.("soft");
                         }}
                       >
-                        🪶 {isMyServe ? "Sekin uzatish" : "Sekin"}
+                        🪶 {isMyServe ? "Sekin uzatish" : "Kesma"}
                       </button>
                       <button
                         type="button"
@@ -1368,78 +1744,92 @@ export const GamePage = () => {
                       >
                         💥 {isMyServe ? "Uzatish!" : "UDAR!"}
                       </button>
-                      <button
-                        type="button"
-                        disabled={mySuper < SUPER_MAX}
-                        className={`btn-mobile-action btn-mobile-super ${
-                          mySuper >= SUPER_MAX ? "btn-mobile-super-ready" : ""
-                        }`}
-                        onPointerDown={(e) => {
-                          e.preventDefault();
-                          if (mySuper >= SUPER_MAX) {
-                            swingFnRef.current?.("super");
-                          }
-                        }}
-                      >
-                        ⚡{" "}
-                        {mySuper >= SUPER_MAX
-                          ? "SUPER UDAR!"
-                          : `Super ${Math.round(mySuper)}%`}
-                      </button>
+                      {hud.boostEnabled ? (
+                        <button
+                          type="button"
+                          disabled={mySuper < SUPER_MAX}
+                          className={`btn-mobile-action btn-mobile-super ${
+                            mySuper >= SUPER_MAX ? "btn-mobile-super-ready" : ""
+                          }`}
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            if (mySuper >= SUPER_MAX) {
+                              swingFnRef.current?.("super");
+                            }
+                          }}
+                        >
+                          ⚡{" "}
+                          {mySuper >= SUPER_MAX
+                            ? "BOOST UDAR!"
+                            : `Boost ${Math.round(mySuper)}%`}
+                        </button>
+                      ) : (
+                        <div className="btn-mobile-action btn-mobile-noboost">
+                          🛡️ Boostsiz
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
 
-                {/* Pastki Super Udar ko'rsatkichlari */}
-                <div className="super-meters-row">
-                  <div
-                    className={`super-meter-box ${
-                      hud.leftSuper >= SUPER_MAX ? "super-ready" : ""
-                    }`}
-                  >
-                    <div className="super-meter-head">
-                      <span>⚡ {leftName} Super Udar</span>
-                      <span>{Math.round(hud.leftSuper)}%</span>
-                    </div>
-                    <div className="super-meter-track">
+                {/* Super / Boost ko'rsatkichlari */}
+                {hud.miniGame === "none" &&
+                  (hud.boostEnabled ? (
+                    <div className="super-meters-row">
                       <div
-                        className="super-meter-fill super-fill-left"
-                        style={{ width: `${Math.min(100, hud.leftSuper)}%` }}
-                      />
-                    </div>
-                    {hud.leftSuper >= SUPER_MAX && player === "left" && (
-                      <div className="super-ready-hint">
-                        {effectiveDevice === "mobile"
-                          ? "TAYYOR! ⚡ SUPER UDAR tugmasini bosing!"
-                          : "TAYYOR! SPACE ushlab turib Sichqonchani bosing!"}
+                        className={`super-meter-box ${
+                          hud.leftSuper >= SUPER_MAX ? "super-ready" : ""
+                        }`}
+                      >
+                        <div className="super-meter-head">
+                          <span>⚡ {leftName} Boost</span>
+                          <span>{Math.round(hud.leftSuper)}%</span>
+                        </div>
+                        <div className="super-meter-track">
+                          <div
+                            className="super-meter-fill super-fill-left"
+                            style={{ width: `${Math.min(100, hud.leftSuper)}%` }}
+                          />
+                        </div>
+                        {hud.leftSuper >= SUPER_MAX && player === "left" && (
+                          <div className="super-ready-hint">
+                            {effectiveDevice === "mobile"
+                              ? "TAYYOR! ⚡ BOOST UDAR bosing!"
+                              : "TAYYOR! SPACE ushlab turib Swipe/Click qiling!"}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
 
-                  <div
-                    className={`super-meter-box ${
-                      hud.rightSuper >= SUPER_MAX ? "super-ready" : ""
-                    }`}
-                  >
-                    <div className="super-meter-head">
-                      <span>⚡ {rightName} Super Udar</span>
-                      <span>{Math.round(hud.rightSuper)}%</span>
-                    </div>
-                    <div className="super-meter-track">
                       <div
-                        className="super-meter-fill super-fill-right"
-                        style={{ width: `${Math.min(100, hud.rightSuper)}%` }}
-                      />
-                    </div>
-                    {hud.rightSuper >= SUPER_MAX && player === "right" && (
-                      <div className="super-ready-hint">
-                        {effectiveDevice === "mobile"
-                          ? "TAYYOR! ⚡ SUPER UDAR tugmasini bosing!"
-                          : "TAYYOR! SPACE ushlab turib Sichqonchani bosing!"}
+                        className={`super-meter-box ${
+                          hud.rightSuper >= SUPER_MAX ? "super-ready" : ""
+                        }`}
+                      >
+                        <div className="super-meter-head">
+                          <span>⚡ {rightName} Boost</span>
+                          <span>{Math.round(hud.rightSuper)}%</span>
+                        </div>
+                        <div className="super-meter-track">
+                          <div
+                            className="super-meter-fill super-fill-right"
+                            style={{ width: `${Math.min(100, hud.rightSuper)}%` }}
+                          />
+                        </div>
+                        {hud.rightSuper >= SUPER_MAX && player === "right" && (
+                          <div className="super-ready-hint">
+                            {effectiveDevice === "mobile"
+                              ? "TAYYOR! ⚡ BOOST UDAR bosing!"
+                              : "TAYYOR! SPACE ushlab turib Swipe/Click qiling!"}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                </div>
+                    </div>
+                  ) : (
+                    <div className="noboost-challenge-banner">
+                      🛡️ <strong>Boostsiz Toza Bellashuv (Clean Challenge)</strong>{" "}
+                      — G&apos;alaba uchun maxsus medal va bonus tanga beriladi!
+                    </div>
+                  ))}
               </div>
             )}
           </div>
@@ -1447,27 +1837,76 @@ export const GamePage = () => {
           <div className="menu-shell">
             {menuScreen === "home" && (
               <div className="main-menu-card">
-                <div className="device-detected-badge">
-                  {effectiveDevice === "mobile"
-                    ? "📱 Telefon (Sensor) rejimi"
-                    : "💻 Noutbuk / Kompyuter rejimi"}
+                <div className="clubhouse-topbar">
+                  <span className="device-detected-badge">
+                    {effectiveDevice === "mobile"
+                      ? "📱 Telefon rejimi"
+                      : "💻 Kompyuter rejimi"}{" "}
+                    • {controlScheme === "swipe" ? "☝️ TTT Swipe" : "🖱️ Klassik"}
+                  </span>
+                  <div className="clubhouse-wallet">
+                    <span className="wallet-pill">🪙 {career.coins}</span>
+                    <span className="wallet-pill">
+                      🛡️ {career.noBoostOpponents.length}/{CAREER_OPPONENTS.length}
+                    </span>
+                  </div>
                 </div>
-                <h2 className="menu-hero-title">🏓 STOL TENNIS 3D</h2>
+
+                <h2 className="menu-hero-title">🏓 TABLE TENNIS TOUCH 3D</h2>
                 <p className="menu-hero-sub">
-                  Real 3D fizika, raketka burish (spin), Super Udar va jonli
-                  online bellashuv
+                  Karyera (Kao Jianjun Boss • Boostsiz sinov), Wiff Waff
+                  Mini-O&apos;yinlari, Egri Swipe fizikasi va Online 3D arena
                 </p>
+
+                <div className="equipped-bat-banner">
+                  <div className="bat-banner-info">
+                    <strong>🏓 {equippedBat.name}</strong>
+                    <span>{equippedBat.subtitle}</span>
+                  </div>
+                  <div className="bat-mini-stats">
+                    <span>⚡ {equippedBat.statsDisplay.speed}</span>
+                    <span>🌀 {equippedBat.statsDisplay.spin}</span>
+                    <span>🎯 {equippedBat.statsDisplay.control}</span>
+                  </div>
+                </div>
 
                 <div className="menu-tiles">
                   <button
                     type="button"
                     className="menu-tile menu-tile-primary"
+                    onClick={() => setMenuScreen("career")}
+                  >
+                    <span className="tile-icon">🏆</span>
+                    <div className="tile-text">
+                      <strong>Karyera (Club → Kao Jianjun)</strong>
+                      <span>
+                        {career.beatenOpponents.length}/{CAREER_OPPONENTS.length}{" "}
+                        g&apos;alaba • Boostsiz Challenge!
+                      </span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="menu-tile"
+                    onClick={() => setMenuScreen("arcade")}
+                  >
+                    <span className="tile-icon">🎯</span>
+                    <div className="tile-text">
+                      <strong>Mini-O&apos;yinlar (Wiff Waff)</strong>
+                      <span>Accuracy Zones, Skittles &amp; Half Table</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="menu-tile"
                     onClick={() => setMenuScreen("bot_setup")}
                   >
                     <span className="tile-icon">🤖</span>
                     <div className="tile-text">
-                      <strong>Bot bilan o&apos;ynash</strong>
-                      <span>5 ta daraja (Very Easy → Expert) • Tezkor match</span>
+                      <strong>Tezkor Bot Match</strong>
+                      <span>5 daraja + 4 xil Arena mavzusi</span>
                     </div>
                   </button>
 
@@ -1479,10 +1918,22 @@ export const GamePage = () => {
                     <span className="tile-icon">🌐</span>
                     <div className="tile-text">
                       <strong>
-                        Online O&apos;yin
-                        {invites.length > 0 && ` (${invites.length} taklif)`}
+                        Online P2P Arena
+                        {invites.length > 0 && ` (${invites.length})`}
                       </strong>
-                      <span>Do&apos;stingizni taklif qiling yoki xona oching</span>
+                      <span>Do&apos;stingiz bilan jonli 1v1 bellashuv</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="menu-tile"
+                    onClick={() => setMenuScreen("bats")}
+                  >
+                    <span className="tile-icon">🏓</span>
+                    <div className="tile-text">
+                      <strong>Raketkalar Do&apos;koni</strong>
+                      <span>Lost &amp; Found → Imperial Jade (Statlar)</span>
                     </div>
                   </button>
 
@@ -1493,22 +1944,257 @@ export const GamePage = () => {
                   >
                     <span className="tile-icon">⚙️</span>
                     <div className="tile-text">
-                      <strong>Sozlamalar</strong>
-                      <span>Kamera, sezgirlik, ovoz va boshqaruv</span>
+                      <strong>Sozlamalar &amp; Qoidalar</strong>
+                      <span>Swipe, Kamera, Ovoz va Qo&apos;llanma</span>
                     </div>
                   </button>
+                </div>
+              </div>
+            )}
 
+            {menuScreen === "career" && (
+              <div className="character-select-card career-card">
+                <div className="submenu-header">
                   <button
                     type="button"
-                    className="menu-tile"
-                    onClick={() => setMenuScreen("rules")}
+                    className="btn-secondary"
+                    onClick={() => setMenuScreen("home")}
                   >
-                    <span className="tile-icon">📖</span>
-                    <div className="tile-text">
-                      <strong>Boshqaruv &amp; Qoidalar</strong>
-                      <span>Spin burish, Super Udar va ITTF qoidalari</span>
-                    </div>
+                    ← Bosh menyu
                   </button>
+                  <h3>🏆 Karyera &amp; World Boss</h3>
+                  <span className="wallet-pill">🪙 {career.coins}</span>
+                </div>
+
+                <div className="career-boost-toggle-row">
+                  <button
+                    type="button"
+                    className={
+                      !careerBoostEnabled
+                        ? "btn-diff btn-diff-active"
+                        : "btn-diff"
+                    }
+                    onClick={() => setCareerBoostEnabled(false)}
+                  >
+                    🛡️ Boostsiz (Kao Challenge +Bonus)
+                  </button>
+                  <button
+                    type="button"
+                    className={
+                      careerBoostEnabled
+                        ? "btn-diff btn-diff-active"
+                        : "btn-diff"
+                    }
+                    onClick={() => setCareerBoostEnabled(true)}
+                  >
+                    ⚡ Boost Yoqilgan
+                  </button>
+                </div>
+
+                <div className="career-roster">
+                  {CAREER_OPPONENTS.map((opp) => {
+                    const beaten = career.beatenOpponents.includes(opp.id);
+                    const noBoostDone = career.noBoostOpponents.includes(opp.id);
+                    return (
+                      <div
+                        key={opp.id}
+                        className={`career-opp-card ${
+                          opp.isBoss ? "career-opp-boss" : ""
+                        }`}
+                      >
+                        <div className="opp-top">
+                          <span className="opp-flag">{opp.countryFlag}</span>
+                          <div className="opp-title-col">
+                            <strong>
+                              {opp.order}. {opp.name}
+                            </strong>
+                            <span className="opp-tier">
+                              {opp.tier} • {opp.title} •{" "}
+                              {opp.bestOf === 3 ? "BO3" : "BO1"}
+                            </span>
+                          </div>
+                          <div className="opp-badges">
+                            {beaten && (
+                              <span className="badge-beaten">✓ Yengilgan</span>
+                            )}
+                            {noBoostDone && (
+                              <span className="badge-noboost">
+                                🛡️ NO BOOST
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <p className="opp-desc">{opp.description}</p>
+                        <div className="opp-footer">
+                          <span className="opp-style">⚡ {opp.styleTag}</span>
+                          <button
+                            type="button"
+                            className={
+                              opp.isBoss ? "btn-ready" : "btn-secondary"
+                            }
+                            onClick={() => launchCareerOpponent(opp)}
+                          >
+                            ▶ O&apos;ynash (+{opp.rewardCoins}
+                            {!careerBoostEnabled
+                              ? `+${opp.noBoostBonusCoins}`
+                              : ""}{" "}
+                            🪙)
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {menuScreen === "arcade" && (
+              <div className="character-select-card">
+                <div className="submenu-header">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setMenuScreen("home")}
+                  >
+                    ← Bosh menyu
+                  </button>
+                  <h3>🎯 Mini-O&apos;yinlar (Wiff Waff Arcade)</h3>
+                  <span className="wallet-pill">🪙 {career.coins}</span>
+                </div>
+
+                <div className="career-roster">
+                  {MINI_GAMES.map((mg) => {
+                    const best = career.miniGameHighScores[mg.id] ?? 0;
+                    return (
+                      <div key={mg.id} className="career-opp-card">
+                        <div className="opp-top">
+                          <span className="opp-flag">{mg.icon}</span>
+                          <div className="opp-title-col">
+                            <strong>{mg.name}</strong>
+                            <span className="opp-tier">
+                              {mg.subtitle} • {ARENA_THEMES[mg.arena].name}
+                            </span>
+                          </div>
+                          <span className="badge-beaten">Rekord: {best}</span>
+                        </div>
+                        <p className="opp-desc">{mg.rules}</p>
+                        <div className="opp-footer">
+                          <span className="opp-style">
+                            🎯 Maqsad: {mg.targetScore}+ ball
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-ready"
+                            onClick={() => launchMiniGame(mg.id)}
+                          >
+                            ▶ Boshlash
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {menuScreen === "bats" && (
+              <div className="character-select-card">
+                <div className="submenu-header">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setMenuScreen("home")}
+                  >
+                    ← Bosh menyu
+                  </button>
+                  <h3>🏓 Raketkalar Do&apos;koni</h3>
+                  <span className="wallet-pill">🪙 {career.coins}</span>
+                </div>
+
+                <div className="bats-grid">
+                  {BATS.map((bat) => {
+                    const owned = career.unlockedBats.includes(bat.id);
+                    const equipped = career.equippedBatId === bat.id;
+                    const canAfford = career.coins >= bat.cost;
+                    return (
+                      <div
+                        key={bat.id}
+                        className={`bat-card ${equipped ? "bat-card-equipped" : ""}`}
+                      >
+                        <div className="bat-card-head">
+                          <span
+                            className="bat-swatch"
+                            style={{
+                              background: `#${bat.rubberColor
+                                .toString(16)
+                                .padStart(6, "0")}`,
+                              borderColor: `#${bat.bladeColor
+                                .toString(16)
+                                .padStart(6, "0")}`,
+                            }}
+                          />
+                          <div>
+                            <strong>{bat.name}</strong>
+                            <div className="bat-sub">{bat.subtitle}</div>
+                          </div>
+                        </div>
+
+                        <div className="bat-stat-bars">
+                          <div className="stat-row">
+                            <span>Tezlik</span>
+                            <div className="stat-track">
+                              <div
+                                className="stat-fill"
+                                style={{ width: `${bat.statsDisplay.speed}%` }}
+                              />
+                            </div>
+                            <span>{bat.statsDisplay.speed}</span>
+                          </div>
+                          <div className="stat-row">
+                            <span>Spin</span>
+                            <div className="stat-track">
+                              <div
+                                className="stat-fill stat-fill-spin"
+                                style={{ width: `${bat.statsDisplay.spin}%` }}
+                              />
+                            </div>
+                            <span>{bat.statsDisplay.spin}</span>
+                          </div>
+                          <div className="stat-row">
+                            <span>Nazorat</span>
+                            <div className="stat-track">
+                              <div
+                                className="stat-fill stat-fill-ctrl"
+                                style={{
+                                  width: `${bat.statsDisplay.control}%`,
+                                }}
+                              />
+                            </div>
+                            <span>{bat.statsDisplay.control}</span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={!owned && !canAfford}
+                          className={
+                            equipped
+                              ? "btn-ready"
+                              : owned
+                                ? "btn-secondary"
+                                : "btn-primary"
+                          }
+                          onClick={() => buyOrEquipBat(bat.id)}
+                        >
+                          {equipped
+                            ? "✓ Tanlangan"
+                            : owned
+                              ? "Tanlash"
+                              : `Olish • 🪙 ${bat.cost}`}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1523,7 +2209,7 @@ export const GamePage = () => {
                   >
                     ← Bosh menyu
                   </button>
-                  <h3>🤖 Bot bilan o&apos;yin</h3>
+                  <h3>🤖 Tezkor Bot Match</h3>
                 </div>
 
                 <div className="form-group name-input-wrap">
@@ -1570,6 +2256,28 @@ export const GamePage = () => {
                 </div>
 
                 <div className="format-section">
+                  <span className="difficulty-label">🏟️ Arena mavzusi</span>
+                  <div className="format-grid">
+                    {(["club", "national", "finals", "glass"] as ArenaId[]).map(
+                      (aId) => (
+                        <button
+                          key={aId}
+                          type="button"
+                          className={
+                            quickArena === aId
+                              ? "btn-diff btn-diff-active"
+                              : "btn-diff"
+                          }
+                          onClick={() => setQuickArena(aId)}
+                        >
+                          {ARENA_THEMES[aId].name}
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                <div className="format-section">
                   <span className="difficulty-label">🏆 Match formati</span>
                   <div className="format-grid">
                     <button
@@ -1595,7 +2303,7 @@ export const GamePage = () => {
 
                 <button
                   type="button"
-                  onClick={launchBotFromMenu}
+                  onClick={launchQuickBotFromMenu}
                   className="btn-ready start-match-btn"
                 >
                   🪙 Qur&apos;a tashlash va boshlash
@@ -1686,12 +2394,67 @@ export const GamePage = () => {
                   >
                     ← Bosh menyu
                   </button>
-                  <h3>⚙️ Sozlamalar</h3>
+                  <h3>⚙️ Sozlamalar &amp; Qoidalar</h3>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setMenuScreen("rules")}
+                  >
+                    📖 Qo&apos;llanma
+                  </button>
+                </div>
+
+                <div className="settings-group">
+                  <span className="settings-label">☝️ Zarba boshqaruvi</span>
+                  <div className="settings-device-grid">
+                    <button
+                      type="button"
+                      className={
+                        controlScheme === "swipe"
+                          ? "btn-cam btn-cam-active"
+                          : "btn-cam"
+                      }
+                      onClick={() => setControlScheme("swipe")}
+                    >
+                      ☝️ TTT Swipe
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        controlScheme === "classic"
+                          ? "btn-cam btn-cam-active"
+                          : "btn-cam"
+                      }
+                      onClick={() => setControlScheme("classic")}
+                    >
+                      🖱️ Klassik
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        autoFootwork ? "btn-cam btn-cam-active" : "btn-cam"
+                      }
+                      onClick={() => setAutoFootwork((v) => !v)}
+                    >
+                      🦶 Avto-joy: {autoFootwork ? "ON" : "OFF"}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="settings-group">
                   <span className="settings-label">🎥 Kamera burchagi</span>
                   <div className="settings-cam-grid">
+                    <button
+                      type="button"
+                      className={
+                        cameraPreset === "player"
+                          ? "btn-cam btn-cam-active"
+                          : "btn-cam"
+                      }
+                      onClick={() => setCameraPreset("player")}
+                    >
+                      🎥 TTT
+                    </button>
                     <button
                       type="button"
                       className={
@@ -1702,17 +2465,6 @@ export const GamePage = () => {
                       onClick={() => setCameraPreset("firstPerson")}
                     >
                       👁️ 1-shaxs
-                    </button>
-                    <button
-                      type="button"
-                      className={
-                        cameraPreset === "player"
-                          ? "btn-cam btn-cam-active"
-                          : "btn-cam"
-                      }
-                      onClick={() => setCameraPreset("player")}
-                    >
-                      🎥 3-shaxs
                     </button>
                     <button
                       type="button"
@@ -1728,13 +2480,11 @@ export const GamePage = () => {
                     <button
                       type="button"
                       className={
-                        cameraPreset === "top"
-                          ? "btn-cam btn-cam-active"
-                          : "btn-cam"
+                        ghostPaddle ? "btn-cam btn-cam-active" : "btn-cam"
                       }
-                      onClick={() => setCameraPreset("top")}
+                      onClick={() => setGhostPaddle((v) => !v)}
                     >
-                      🔝 Yuqori
+                      👻 Shaffof
                     </button>
                   </div>
                 </div>
@@ -1826,72 +2576,68 @@ export const GamePage = () => {
                   <button
                     type="button"
                     className="btn-secondary"
-                    onClick={() => setMenuScreen("home")}
+                    onClick={() => setMenuScreen("settings")}
                   >
-                    ← Bosh menyu
+                    ← Sozlamalar
                   </button>
                   <h3>📖 Boshqaruv &amp; Qoidalar</h3>
                 </div>
 
                 <div className="rules-guide-grid">
                   <div className="guide-box">
-                    <h4>💻 Kompyuter / Noutbuk</h4>
+                    <h4>☝️ Table Tennis Touch Swipe (PC va Telefon)</h4>
                     <ul>
-                      <li>Sichqoncha bilan raketkani boshqaring</li>
                       <li>
-                        <strong>Chap Click:</strong> Kuchli zarba •{" "}
-                        <strong>O&apos;ng Click:</strong> Sekin qaytarish
+                        <strong>Oldinga tez silting:</strong> Kuchli topspin
+                        zarba &amp; Smash
                       </li>
                       <li>
-                        <strong>G&apos;ildirak / Q, E:</strong> Raketkani burish
-                        (Topspin / Kesma)
+                        <strong>Egri yoy chizib silting:</strong> Chap/o&apos;ng
+                        havoda buriladigan Sidespin
                       </li>
                       <li>
-                        <strong>Space + Click:</strong> ⚡ Super Udar (100% da)
+                        <strong>Orqaga / pastga silting:</strong> Past Kesma
+                        (Slice)
                       </li>
                       <li>
-                        <strong>F:</strong> Full Screen • <strong>Esc:</strong>{" "}
-                        Pauza / Sozlamalar
+                        <strong>PC qisqa click:</strong> Chap click = Udar,
+                        O&apos;ng click = Sekin
                       </li>
                     </ul>
                   </div>
 
                   <div className="guide-box">
-                    <h4>📱 Telefon (Sensor)</h4>
+                    <h4>🏆 Karyera, Kao Jianjun va Boostsiz Sinov</h4>
                     <ul>
-                      <li>Maydonda barmoqni surib raketkani harakatlantiring</li>
                       <li>
-                        <strong>💥 UDAR / 🪶 Sekin:</strong> pastdagi tugmalar
+                        Wiff Waff &amp; klub raqiblaridan boshlab World Boss{" "}
+                        <strong>Kao Jianjun</strong>gacha yuting
                       </li>
                       <li>
-                        <strong>🌀 Burish tugmalari:</strong> Topspin, Kesma,
-                        Chap/O&apos;ng
+                        <strong>🛡️ Boostsiz Rejim:</strong> Boostsiz yengib
+                        qo&apos;shimcha tanga va medal oling
                       </li>
                       <li>
-                        <strong>⚡ SUPER UDAR:</strong> 100% to&apos;lganda bir
-                        bosing
+                        <strong>Raketkalar Do&apos;koni:</strong> Tangalar bilan
+                        tezlik va spini yuqori raketkalar oching
                       </li>
                     </ul>
                   </div>
 
                   <div className="guide-box">
-                    <h4>🏓 Haqiqiy Stol Tennisi Qoidalari</h4>
+                    <h4>🎯 Wiff Waff Mini-O&apos;yinlari</h4>
                     <ul>
                       <li>
-                        To&apos;p uzatishda avval o&apos;z yarmingizga, keyin
-                        raqib yarmiga tushishi shart
+                        <strong>Accuracy Zones:</strong> Oltin markaz +300,
+                        seriya bilan x4 gacha ko&apos;payadi
                       </li>
                       <li>
-                        Stol yonlarida devor yo&apos;q — chiziqdan chiqsa{" "}
-                        <strong>Out</strong>
+                        <strong>Skittles:</strong> 10 ta keglini kam to&apos;pda
+                        ag&apos;daring
                       </li>
                       <li>
-                        11 ochkogacha o&apos;ynaladi (10:10 dan 2 ochko farq —{" "}
-                        <strong>Deuce</strong>)
-                      </li>
-                      <li>
-                        Super Udar: to&apos;pga teginish +15%, ochko olish +30%
-                        (2 barobar!)
+                        <strong>Half Table:</strong> Faqat porlagan yarim
+                        maydon ichida o&apos;ynang
                       </li>
                     </ul>
                   </div>
