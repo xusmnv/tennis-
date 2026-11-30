@@ -28,6 +28,7 @@ import {
   type SwingKind,
 } from "../utils/gameHelpers";
 import { soundEngine } from "../utils/soundEffects";
+import type { DeviceKind } from "../utils/deviceDetection";
 import type { GameMessage } from "./WebRTCConnection";
 
 export type CameraPreset = "firstPerson" | "player" | "broadcast" | "top";
@@ -47,6 +48,7 @@ export interface HudSnapshot {
 interface TableTennis3DProps {
   mode: "online" | "bot";
   botDifficulty: BotDifficulty;
+  deviceKind: DeviceKind;
   player: PlayerSide;
   firstServer: PlayerSide;
   leftName: string;
@@ -71,6 +73,7 @@ interface TableTennis3DProps {
   onPointerLockChange?: (locked: boolean) => void;
   onEscapeAction?: () => void;
   onRegisterLockFn?: (lockFn: (() => void) | null) => void;
+  onRegisterSwingFn?: (swingFn: ((kind: SwingKind) => void) | null) => void;
 }
 
 interface BurstParticle {
@@ -204,6 +207,7 @@ const createFallbackRacket = (color: number): THREE.Group => {
 export const TableTennis3D = ({
   mode,
   botDifficulty,
+  deviceKind,
   player,
   firstServer,
   leftName,
@@ -224,6 +228,7 @@ export const TableTennis3D = ({
   onPointerLockChange,
   onEscapeAction,
   onRegisterLockFn,
+  onRegisterSwingFn,
 }: TableTennis3DProps) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const keysRef = useRef<Record<string, boolean>>({});
@@ -247,6 +252,7 @@ export const TableTennis3D = ({
   const pausedRef = useRef(paused);
   const modeRef = useRef(mode);
   const botDifficultyRef = useRef(botDifficulty);
+  const deviceKindRef = useRef(deviceKind);
   const playerRef = useRef(player);
   const cameraPresetRef = useRef(cameraPreset);
   const sensitivityRef = useRef(mouseSensitivity);
@@ -255,12 +261,14 @@ export const TableTennis3D = ({
   const onPointerLockChangeRef = useRef(onPointerLockChange);
   const onEscapeActionRef = useRef(onEscapeAction);
   const onRegisterLockFnRef = useRef(onRegisterLockFn);
+  const onRegisterSwingFnRef = useRef(onRegisterSwingFn);
 
   useEffect(() => {
     activeRef.current = active;
     pausedRef.current = paused;
     modeRef.current = mode;
     botDifficultyRef.current = botDifficulty;
+    deviceKindRef.current = deviceKind;
     playerRef.current = player;
     cameraPresetRef.current = cameraPreset;
     sensitivityRef.current = mouseSensitivity;
@@ -269,6 +277,7 @@ export const TableTennis3D = ({
     onPointerLockChangeRef.current = onPointerLockChange;
     onEscapeActionRef.current = onEscapeAction;
     onRegisterLockFnRef.current = onRegisterLockFn;
+    onRegisterSwingFnRef.current = onRegisterSwingFn;
   });
 
   // Pauza yoqilganda sichqoncha qulfini avtomatik ochish (kursorni chiqarish)
@@ -601,9 +610,15 @@ export const TableTennis3D = ({
       })
       .catch(() => {});
 
-    // Pointer Lock boshqaruvi (sichqoncha kursori o'yin vaqtida halaqit bermasligi uchun)
+    // Pointer Lock boshqaruvi (faqat kompyuter/noutbukda)
     const lockPointer = () => {
-      if (pausedRef.current || !activeRef.current) return;
+      if (
+        pausedRef.current ||
+        !activeRef.current ||
+        deviceKindRef.current === "mobile"
+      ) {
+        return;
+      }
       const el = renderer.domElement;
       if (document.pointerLockElement === el) return;
       try {
@@ -618,7 +633,49 @@ export const TableTennis3D = ({
       }
     };
 
+    const executePlayerSwing = (requestedKind: SwingKind) => {
+      soundEngine.unlock();
+      if (!activeRef.current || pausedRef.current) return;
+      const cur = localStateRef.current;
+      if (cur.phase === "point_over" || cur.winner) return;
+
+      const myMeter =
+        playerRef.current === "left" ? cur.leftSuper : cur.rightSuper;
+      const swingKind: SwingKind =
+        requestedKind === "super" && myMeter < SUPER_MAX
+          ? "power"
+          : requestedKind;
+
+      if (
+        cur.phase === "serve_ready" &&
+        cur.currentServer === playerRef.current
+      ) {
+        const aimBias = Math.max(-1, Math.min(1, myPaddleRef.current.z / 0.65));
+        if (modeRef.current === "online" && playerRef.current === "right") {
+          sendMessageRef.current({ type: "serve", aimBias, kind: swingKind });
+        } else {
+          const res = launchServe(cur, playerRef.current, aimBias, swingKind);
+          localStateRef.current = res.state;
+          soundEngine.playPaddleHit(swingKind);
+        }
+        localVisualSwingRef.current = { timer: 0.24, kind: swingKind };
+        return;
+      }
+
+      localVisualSwingRef.current = { timer: 0.24, kind: swingKind };
+      if (modeRef.current === "online" && playerRef.current === "right") {
+        sendMessageRef.current({ type: "swing", kind: swingKind });
+      } else {
+        localStateRef.current = triggerPaddleSwing(
+          cur,
+          playerRef.current,
+          swingKind
+        );
+      }
+    };
+
     onRegisterLockFnRef.current?.(lockPointer);
+    onRegisterSwingFnRef.current?.(executePlayerSwing);
 
     const handlePointerLockChange = () => {
       const nowLocked = document.pointerLockElement === renderer.domElement;
@@ -636,7 +693,7 @@ export const TableTennis3D = ({
     };
     document.addEventListener("pointerlockchange", handlePointerLockChange);
 
-    // Sichqoncha harakati (Pointer Lock + Raycast fallback)
+    // Sichqoncha va Mobil Sensor (Touch) harakati
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
     const tablePlane = new THREE.Plane(
@@ -644,6 +701,36 @@ export const TableTennis3D = ({
       -TABLE_SURFACE_Y
     );
     const intersectPt = new THREE.Vector3();
+    const touchDrag = { id: null as number | null, x: 0, y: 0 };
+
+    const movePaddleByDelta = (deltaX: number, deltaY: number, scale: number) => {
+      const preset = cameraPresetRef.current;
+      const mySide = playerRef.current;
+      const isOnline = modeRef.current === "online";
+
+      let dz = 0;
+      let dx = 0;
+      if (preset === "firstPerson" || preset === "player") {
+        const sign = mySide === "right" && isOnline ? -1 : 1;
+        dz = deltaX * scale * sign;
+        dx = -deltaY * scale * 0.8 * sign;
+      } else {
+        dx = deltaX * scale;
+        dz = deltaY * scale;
+      }
+
+      const nextZ = clampPaddleZ(myPaddleRef.current.z + dz);
+      const nextX = clampPaddleX(myPaddleRef.current.x + dx, mySide);
+      if (
+        Math.abs(nextZ - myPaddleRef.current.z) > 0.001 ||
+        Math.abs(nextX - myPaddleRef.current.x) > 0.001
+      ) {
+        myPaddleRef.current = { x: nextX, z: nextZ };
+        if (isOnline) {
+          sendMessageRef.current({ type: "paddle", x: nextX, z: nextZ });
+        }
+      }
+    };
 
     const handlePointerMove = (e: PointerEvent) => {
       if (!activeRef.current || pausedRef.current) return;
@@ -653,32 +740,25 @@ export const TableTennis3D = ({
       const mySide = playerRef.current;
       const isOnline = modeRef.current === "online";
 
+      // Telefonda barmoq bilan surish (relative touch drag)
+      if (e.pointerType === "touch" || touchDrag.id === e.pointerId) {
+        if (touchDrag.id !== e.pointerId) {
+          touchDrag.id = e.pointerId;
+          touchDrag.x = e.clientX;
+          touchDrag.y = e.clientY;
+          return;
+        }
+        const deltaX = e.clientX - touchDrag.x;
+        const deltaY = e.clientY - touchDrag.y;
+        touchDrag.x = e.clientX;
+        touchDrag.y = e.clientY;
+        movePaddleByDelta(deltaX, deltaY, 0.0046 * sens);
+        return;
+      }
+
       if (document.pointerLockElement === renderer.domElement) {
         if (Math.abs(e.movementX) > 250 || Math.abs(e.movementY) > 250) return;
-        let dz = 0;
-        let dx = 0;
-        const factor = 0.0028 * sens;
-
-        if (preset === "firstPerson" || preset === "player") {
-          const sign = mySide === "right" && isOnline ? -1 : 1;
-          dz = e.movementX * factor * sign;
-          dx = -e.movementY * factor * 0.8 * sign;
-        } else {
-          dx = e.movementX * factor;
-          dz = e.movementY * factor;
-        }
-
-        const nextZ = clampPaddleZ(myPaddleRef.current.z + dz);
-        const nextX = clampPaddleX(myPaddleRef.current.x + dx, mySide);
-        if (
-          Math.abs(nextZ - myPaddleRef.current.z) > 0.001 ||
-          Math.abs(nextX - myPaddleRef.current.x) > 0.001
-        ) {
-          myPaddleRef.current = { x: nextX, z: nextZ };
-          if (isOnline) {
-            sendMessageRef.current({ type: "paddle", x: nextX, z: nextZ });
-          }
-        }
+        movePaddleByDelta(e.movementX, e.movementY, 0.0028 * sens);
         return;
       }
 
@@ -727,46 +807,36 @@ export const TableTennis3D = ({
       soundEngine.unlock();
       if (!activeRef.current || pausedRef.current) return;
 
-      // O'yin maydoniga bosilganda sichqonchani qulflash
+      // Sensor ekran (telefon) da maydonga teginish raketkani siljitish uchun ishlatiladi
+      if (e.pointerType === "touch" || deviceKindRef.current === "mobile") {
+        touchDrag.id = e.pointerId;
+        touchDrag.x = e.clientX;
+        touchDrag.y = e.clientY;
+        return;
+      }
+
+      // Kompyuterda o'yin maydoniga bosilganda sichqonchani qulflash va zarba berish
       lockPointer();
 
       const cur = localStateRef.current;
-      if (cur.phase === "point_over" || cur.winner) return;
-
       const baseKind: SwingKind = e.button === 2 ? "soft" : "power";
       const myMeter =
         playerRef.current === "left" ? cur.leftSuper : cur.rightSuper;
       const wantsSuper =
         Boolean(keysRef.current["Space"]) && myMeter >= SUPER_MAX;
-      const swingKind: SwingKind = wantsSuper ? "super" : baseKind;
+      executePlayerSwing(wantsSuper ? "super" : baseKind);
+    };
 
-      if (cur.phase === "serve_ready" && cur.currentServer === playerRef.current) {
-        const aimBias = Math.max(-1, Math.min(1, myPaddleRef.current.z / 0.65));
-        if (modeRef.current === "online" && playerRef.current === "right") {
-          sendMessageRef.current({ type: "serve", aimBias, kind: swingKind });
-        } else {
-          const res = launchServe(cur, playerRef.current, aimBias, swingKind);
-          localStateRef.current = res.state;
-          soundEngine.playPaddleHit(swingKind);
-        }
-        localVisualSwingRef.current = { timer: 0.24, kind: swingKind };
-        return;
-      }
-
-      localVisualSwingRef.current = { timer: 0.24, kind: swingKind };
-      if (modeRef.current === "online" && playerRef.current === "right") {
-        sendMessageRef.current({ type: "swing", kind: swingKind });
-      } else {
-        localStateRef.current = triggerPaddleSwing(
-          cur,
-          playerRef.current,
-          swingKind
-        );
+    const handlePointerUp = (e: PointerEvent) => {
+      if (touchDrag.id === e.pointerId) {
+        touchDrag.id = null;
       }
     };
 
     renderer.domElement.addEventListener("pointermove", handlePointerMove);
     renderer.domElement.addEventListener("pointerdown", handlePointerDown);
+    renderer.domElement.addEventListener("pointerup", handlePointerUp);
+    renderer.domElement.addEventListener("pointercancel", handlePointerUp);
 
     const handleResize = () => {
       if (!container) return;
@@ -1300,6 +1370,7 @@ export const TableTennis3D = ({
       disposed = true;
       cancelAnimationFrame(rafId);
       onRegisterLockFnRef.current?.(null);
+      onRegisterSwingFnRef.current?.(null);
       document.removeEventListener("pointerlockchange", handlePointerLockChange);
       if (document.pointerLockElement === renderer.domElement) {
         document.exitPointerLock?.();
@@ -1308,6 +1379,8 @@ export const TableTennis3D = ({
       resizeObserver?.disconnect();
       renderer.domElement.removeEventListener("pointermove", handlePointerMove);
       renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
+      renderer.domElement.removeEventListener("pointerup", handlePointerUp);
+      renderer.domElement.removeEventListener("pointercancel", handlePointerUp);
       floor.geometry.dispose();
       (floor.material as THREE.Material).dispose();
       netFlashMesh.geometry.dispose();
@@ -1346,9 +1419,13 @@ export const TableTennis3D = ({
           type="button"
           className="btn-fullscreen-overlay"
           onClick={onToggleFullscreen}
-          title="To'liq ekran (F)"
+          title="To'liq ekran"
         >
-          {isFullscreen ? "✕ Oddiy ekran (F)" : "⛶ To'liq ekran (F)"}
+          {isFullscreen
+            ? "✕ Oddiy ekran"
+            : deviceKind === "mobile"
+              ? "⛶ To'liq ekran"
+              : "⛶ To'liq ekran (F)"}
         </button>
       )}
       <div className="game-info">
@@ -1356,8 +1433,9 @@ export const TableTennis3D = ({
           <strong>{leftName}</strong> vs <strong>{rightName}</strong>
         </div>
         <div>
-          Chap Click: Udar • O&apos;ng Click: Sekin • Space+Click: Super • F:
-          Full Screen • Esc: Pauza
+          {deviceKind === "mobile"
+            ? "📱 Barmoq bilan suring • O'ngdagi tugmalar bilan uring"
+            : "Chap Click: Udar • O'ng Click: Sekin • Space+Click: Super • F: Full Screen • Esc: Pauza"}
         </div>
         <div className="model-badge">
           {assetsLoaded >= 2

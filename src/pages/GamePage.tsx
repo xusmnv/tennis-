@@ -31,6 +31,7 @@ import {
   type SwingKind,
 } from "../utils/gameHelpers";
 import { soundEngine } from "../utils/soundEffects";
+import { detectDeviceKind, type DeviceKind } from "../utils/deviceDetection";
 
 interface InviteItem {
   id: string;
@@ -70,8 +71,15 @@ export const GamePage = () => {
   const [volume, setVolume] = useState(0.8);
   const [mouseSensitivity, setMouseSensitivity] = useState(1.0);
 
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
   const [isPointerLocked, setIsPointerLocked] = useState(false);
+  const [autoDeviceKind, setAutoDeviceKind] = useState<DeviceKind>(() =>
+    detectDeviceKind()
+  );
+  const [deviceOverride, setDeviceOverride] = useState<"auto" | DeviceKind>(
+    "auto"
+  );
   const [botPaused, setBotPaused] = useState(false);
   const [onlinePauseSeconds, setOnlinePauseSeconds] = useState<number | null>(
     null
@@ -81,6 +89,11 @@ export const GamePage = () => {
 
   const gameStageRef = useRef<HTMLDivElement>(null);
   const lockPointerRef = useRef<(() => void) | null>(null);
+  const swingFnRef = useRef<((kind: SwingKind) => void) | null>(null);
+
+  const effectiveDevice: DeviceKind =
+    deviceOverride === "auto" ? autoDeviceKind : deviceOverride;
+  const isFullscreen = isNativeFullscreen || isPseudoFullscreen;
 
   const [hud, setHud] = useState<HudSnapshot>({
     leftScore: 0,
@@ -166,9 +179,22 @@ export const GamePage = () => {
     }, 2600);
   }, []);
 
+  // Qurilmani (Telefon vs PC/Noutbuk) avtomatik aniqlash
+  useEffect(() => {
+    const updateDevice = () => setAutoDeviceKind(detectDeviceKind());
+    updateDevice();
+    window.addEventListener("resize", updateDevice);
+    const mq = window.matchMedia?.("(pointer: coarse)");
+    mq?.addEventListener?.("change", updateDevice);
+    return () => {
+      window.removeEventListener("resize", updateDevice);
+      mq?.removeEventListener?.("change", updateDevice);
+    };
+  }, []);
+
   useEffect(() => {
     const syncFullscreen = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      setIsNativeFullscreen(Boolean(document.fullscreenElement));
     };
     document.addEventListener("fullscreenchange", syncFullscreen);
     return () => {
@@ -180,15 +206,22 @@ export const GamePage = () => {
     const target = gameStageRef.current;
     if (!target) return;
     try {
-      if (!document.fullscreenElement) {
-        await target.requestFullscreen();
-      } else {
+      if (!document.fullscreenElement && !isPseudoFullscreen) {
+        if (target.requestFullscreen) {
+          await target.requestFullscreen();
+        } else {
+          setIsPseudoFullscreen(true);
+        }
+      } else if (document.fullscreenElement) {
         await document.exitFullscreen();
+      } else {
+        setIsPseudoFullscreen(false);
       }
     } catch {
-      // Brauzer ruxsat bermasa jimgina o'tkazib yuborish
+      // iOS Safari kabi brauzerlarda CSS to'liq ekran rejimiga o'tish
+      setIsPseudoFullscreen((prev) => !prev);
     }
-  }, []);
+  }, [isPseudoFullscreen]);
 
   // F tugmasi bilan Full Screen yoqish / o'chirish
   useEffect(() => {
@@ -387,6 +420,7 @@ export const GamePage = () => {
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
+    setIsPseudoFullscreen(false);
     resetRoomState();
     setRoomId(null);
     setMode("idle");
@@ -617,6 +651,9 @@ export const GamePage = () => {
   const isGamePaused =
     (mode === "bot" && botPaused) ||
     (mode === "online" && onlinePauseSeconds !== null);
+  const mySuper = player === "left" ? hud.leftSuper : hud.rightSuper;
+  const isMyServe =
+    hud.phase === "serve_ready" && hud.currentServer === player && !hud.winner;
 
   return (
     <>
@@ -678,11 +715,16 @@ export const GamePage = () => {
 
             {tossPhase === "idle" && (
               <div className="character-select-card">
+                <div className="device-detected-badge">
+                  {effectiveDevice === "mobile"
+                    ? "📱 Telefon rejimi avtomatik aniqlandi"
+                    : "💻 Noutbuk / Kompyuter rejimi aniqlandi"}
+                </div>
                 <h3>O&apos;yinga tayyorgarlik</h3>
                 <p className="select-hint">
-                  Chap Click: Kuchli zarba • O&apos;ng Click: Sekin qaytarish •
-                  Space + Click: Super Udar • F: To&apos;liq ekran • Esc:
-                  Pauza/Sozlamalar
+                  {effectiveDevice === "mobile"
+                    ? "Ekranni barmoq bilan suring • O'ngdagi tugmalar bilan Udar / Sekin / Super Udar bering"
+                    : "Chap Click: Kuchli zarba • O'ng Click: Sekin qaytarish • Space + Click: Super Udar • F: To'liq ekran • Esc: Pauza/Sozlamalar"}
                 </p>
 
                 <div className="form-group name-input-wrap">
@@ -853,14 +895,24 @@ export const GamePage = () => {
                     }
                     onClick={toggleFullscreen}
                   >
-                    {isFullscreen ? "✕ Oddiy ekran (F)" : "⛶ To'liq ekran (F)"}
+                    {isFullscreen
+                      ? "✕ Oddiy ekran"
+                      : effectiveDevice === "mobile"
+                        ? "⛶ To'liq ekran"
+                        : "⛶ To'liq ekran (F)"}
                   </button>
                   <button
                     type="button"
                     className={isGamePaused ? "btn-cam btn-cam-active" : "btn-cam"}
                     onClick={handleEscapeAction}
                   >
-                    {mode === "bot" ? "⚙️ Sozlamalar (Esc)" : "⏸️ Pauza (Esc)"}
+                    {mode === "bot"
+                      ? effectiveDevice === "mobile"
+                        ? "⚙️ Sozlamalar"
+                        : "⚙️ Sozlamalar (Esc)"
+                      : effectiveDevice === "mobile"
+                        ? "⏸️ Pauza"
+                        : "⏸️ Pauza (Esc)"}
                   </button>
                   {isFullscreen && hud.winner && (
                     <button
@@ -883,20 +935,23 @@ export const GamePage = () => {
                     <strong>
                       {hud.currentServer === "left" ? leftName : rightName}
                     </strong>
-                    {hud.currentServer === player &&
-                      hud.phase === "serve_ready" &&
-                      !hud.winner &&
-                      " (Chap/O'ng Click!)"}
+                    {isMyServe &&
+                      (effectiveDevice === "mobile"
+                        ? " (Uzatish tugmasini bosing!)"
+                        : " (Chap/O'ng Click!)")}
                   </span>
-                  {!isPointerLocked && !isGamePaused && !hud.winner && (
-                    <button
-                      type="button"
-                      className="lock-hint-pill"
-                      onClick={() => lockPointerRef.current?.()}
-                    >
-                      🖱️ Sichqonchani yashirish / qulflash uchun bosing
-                    </button>
-                  )}
+                  {effectiveDevice === "pc" &&
+                    !isPointerLocked &&
+                    !isGamePaused &&
+                    !hud.winner && (
+                      <button
+                        type="button"
+                        className="lock-hint-pill"
+                        onClick={() => lockPointerRef.current?.()}
+                      >
+                        🖱️ Sichqonchani yashirish / qulflash uchun bosing
+                      </button>
+                    )}
                   {hud.phase === "point_over" && !hud.winner && (
                     <span className="slowmo-pill">
                       🎬 Slow-Motion Replay...
@@ -920,6 +975,7 @@ export const GamePage = () => {
                   <TableTennis3D
                     mode={mode === "bot" ? "bot" : "online"}
                     botDifficulty={botDifficulty}
+                    deviceKind={effectiveDevice}
                     player={player}
                     firstServer={firstServer}
                     leftName={leftName}
@@ -941,6 +997,9 @@ export const GamePage = () => {
                     onEscapeAction={handleEscapeAction}
                     onRegisterLockFn={(fn) => {
                       lockPointerRef.current = fn;
+                    }}
+                    onRegisterSwingFn={(fn) => {
+                      swingFnRef.current = fn;
                     }}
                   />
 
@@ -1022,7 +1081,9 @@ export const GamePage = () => {
                             htmlFor="mouse-sens-slider"
                             className="settings-label"
                           >
-                            🖱️ Sichqoncha sezgirligi:{" "}
+                            {effectiveDevice === "mobile"
+                              ? "📱 Sensor sezgirligi: "
+                              : "🖱️ Sichqoncha sezgirligi: "}
                             <strong>{mouseSensitivity.toFixed(1)}x</strong>
                           </label>
                           <input
@@ -1037,6 +1098,48 @@ export const GamePage = () => {
                             }
                             className="settings-slider"
                           />
+                        </div>
+
+                        <div className="settings-group">
+                          <span className="settings-label">
+                            📲 Boshqaruv rejimi (
+                            {effectiveDevice === "mobile" ? "Telefon" : "PC"})
+                          </span>
+                          <div className="settings-device-grid">
+                            <button
+                              type="button"
+                              className={
+                                deviceOverride === "auto"
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setDeviceOverride("auto")}
+                            >
+                              Avto ({autoDeviceKind === "mobile" ? "📱" : "💻"})
+                            </button>
+                            <button
+                              type="button"
+                              className={
+                                deviceOverride === "pc"
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setDeviceOverride("pc")}
+                            >
+                              💻 Kompyuter
+                            </button>
+                            <button
+                              type="button"
+                              className={
+                                deviceOverride === "mobile"
+                                  ? "btn-cam btn-cam-active"
+                                  : "btn-cam"
+                              }
+                              onClick={() => setDeviceOverride("mobile")}
+                            >
+                              📱 Telefon
+                            </button>
+                          </div>
                         </div>
 
                         <div className="settings-group">
@@ -1093,6 +1196,55 @@ export const GamePage = () => {
                   )}
                 </div>
 
+                {/* Telefon (Mobile) uchun bosh barmoq boshqaruv tugmalari */}
+                {effectiveDevice === "mobile" && !isGamePaused && !hud.winner && (
+                  <div className="mobile-controls-bar">
+                    <div className="mobile-drag-hint">
+                      👆 Maydonda barmoqni surib raketkani boshqaring
+                    </div>
+                    <div className="mobile-action-buttons">
+                      <button
+                        type="button"
+                        className="btn-mobile-action btn-mobile-soft"
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          swingFnRef.current?.("soft");
+                        }}
+                      >
+                        🪶 {isMyServe ? "Sekin uzatish" : "Sekin"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-mobile-action btn-mobile-power"
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          swingFnRef.current?.("power");
+                        }}
+                      >
+                        💥 {isMyServe ? "Uzatish" : "UDAR!"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={mySuper < SUPER_MAX}
+                        className={`btn-mobile-action btn-mobile-super ${
+                          mySuper >= SUPER_MAX ? "btn-mobile-super-ready" : ""
+                        }`}
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          if (mySuper >= SUPER_MAX) {
+                            swingFnRef.current?.("super");
+                          }
+                        }}
+                      >
+                        ⚡{" "}
+                        {mySuper >= SUPER_MAX
+                          ? "SUPER UDAR!"
+                          : `Super ${Math.round(mySuper)}%`}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Pastki Super Udar ko'rsatkichlari */}
                 <div className="super-meters-row">
                   <div
@@ -1112,7 +1264,9 @@ export const GamePage = () => {
                     </div>
                     {hud.leftSuper >= SUPER_MAX && player === "left" && (
                       <div className="super-ready-hint">
-                        TAYYOR! SPACE ushlab turib Sichqonchani bosing!
+                        {effectiveDevice === "mobile"
+                          ? "TAYYOR! ⚡ SUPER UDAR tugmasini bosing!"
+                          : "TAYYOR! SPACE ushlab turib Sichqonchani bosing!"}
                       </div>
                     )}
                   </div>
@@ -1134,7 +1288,9 @@ export const GamePage = () => {
                     </div>
                     {hud.rightSuper >= SUPER_MAX && player === "right" && (
                       <div className="super-ready-hint">
-                        TAYYOR! SPACE ushlab turib Sichqonchani bosing!
+                        {effectiveDevice === "mobile"
+                          ? "TAYYOR! ⚡ SUPER UDAR tugmasini bosing!"
+                          : "TAYYOR! SPACE ushlab turib Sichqonchani bosing!"}
                       </div>
                     )}
                   </div>
